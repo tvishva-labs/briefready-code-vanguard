@@ -1,0 +1,6 @@
+{
+  "name": "BriefReady",
+  "description": "Don't guess the client's needs. Clarify them. An agentic intake tool that turns vague website requests into verified requirements, editable briefs, and ranked clarifying questions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
