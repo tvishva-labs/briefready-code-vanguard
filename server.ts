@@ -23,8 +23,11 @@ const ALLOWED_CHECKLIST_IDS = [
   "hosting_domain",
 ] as const;
 
+const API_KEY = process.env.GEMINI_API_KEY;
+const API_KEY_SOURCE = API_KEY ? "GEMINI_API_KEY" : "none";
+
 const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
+  apiKey: API_KEY,
   httpOptions: { headers: { "User-Agent": "aistudio-build" } },
 });
 
@@ -160,7 +163,7 @@ function classifyGeminiError(
 ): { status: number; code: string; message: string; retryable: boolean; retryAfterSeconds?: number } {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
-  if (!process.env.GEMINI_API_KEY) {
+  if (!API_KEY) {
     return {
       status: 503,
       code: "MISSING_API_KEY",
@@ -202,7 +205,8 @@ async function createApp() {
     res.json({
       ok: true,
       model: MODEL,
-      configured: Boolean(process.env.GEMINI_API_KEY),
+      configured: Boolean(API_KEY),
+      keySource: API_KEY_SOURCE,
     });
   });
 
@@ -216,7 +220,7 @@ async function createApp() {
       res.status(400).json({ error: `Request text exceeds ${MAX_TEXT_LENGTH} characters.`, code: "TOO_LONG", retryable: false });
       return;
     }
-    if (!process.env.GEMINI_API_KEY) {
+    if (!API_KEY) {
       res.status(503).json({
         error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",
@@ -291,7 +295,7 @@ async function createApp() {
       res.status(400).json({ error: "Too many failed points in correction request.", code: "INVALID_INPUT", retryable: false });
       return;
     }
-    if (!process.env.GEMINI_API_KEY) {
+    if (!API_KEY) {
       res.status(503).json({
         error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",
@@ -372,7 +376,7 @@ async function createApp() {
       res.status(400).json({ error: `Reply text exceeds ${MAX_TEXT_LENGTH} characters.`, code: "TOO_LONG", retryable: false });
       return;
     }
-    if (!process.env.GEMINI_API_KEY) {
+    if (!API_KEY) {
       res.status(503).json({
         error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",

@@ -46,6 +46,14 @@ export interface Point {
   needsHumanReview: boolean;
   reviewStatus: ReviewStatus;
   originalKind?: PointKind;
+  originalText?: string;
+  originalQuote?: string;
+  clarifiedValue?: string;
+  draftEvidenceQuote?: string;
+  clarifiedByUser?: boolean;
+  clarificationFeedback?: string;
+  clarificationLabel?: string;
+  resolvedAt?: number;
   correctionAttempted?: boolean;
   injectionFlagged?: boolean;
 }
@@ -157,7 +165,17 @@ export interface BriefField {
   label: string;
   value: string;
   isConfirmed: boolean;
+  checklistId?: ChecklistId;
   flashReplyNumber?: number;
+}
+
+export interface ChecklistApprovalRecord {
+  checklistId: ChecklistId;
+  value: string;
+  state: "confirmed" | "not_required";
+  sourceLabel: string;
+  reviewStatus: ReviewStatus;
+  updatedAt: number;
 }
 
 export interface VagueHighlight {
@@ -194,6 +212,8 @@ export interface AgentState {
   replies: ReplyRecord[];
   latestChanges: WhatChangedRow[];
   totalElapsedMs: number;
+  checklistApprovals?: Partial<Record<ChecklistId, ChecklistApprovalRecord>>;
+  dismissedChecklistIds?: ChecklistId[];
 }
 
 export interface SampleExpectedDecision {
@@ -244,7 +264,7 @@ export interface RawReplyExtractionResult {
 export interface SelfCheckResult {
   id: string;
   name: string;
-  category: "Normalisation" | "Substring" | "Injection" | "Ranker" | "Readiness";
+  category: "Normalisation" | "Substring" | "Injection" | "Ranker" | "Readiness" | "ProjectType";
   passed: boolean;
   detail: string;
 }

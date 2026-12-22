@@ -156,6 +156,165 @@ export function isPointInjectionLike(point: { text: string; quote: string }): bo
   return detectInjectionMatches(point.text).length > 0 || detectInjectionMatches(point.quote).length > 0;
 }
 
+export interface QuoteSource {
+  sourceId: string;
+  sourceLabel: string;
+  text: string;
+}
+
+export interface MultiSourceQuoteMatch {
+  span: QuoteSpan;
+  sourceId: string;
+  sourceLabel: string;
+  matchedQuote: string;
+}
+
+/**
+ * Strictly validates a quote against the original request and all client replies
+ * using the existing contiguous substring validator (no fuzzy matching).
+ */
+export function verifyQuoteAcrossSources(
+  quote: string,
+  sources: QuoteSource[],
+): MultiSourceQuoteMatch | null {
+  for (const src of sources) {
+    if (!src.text) continue;
+    const span = verifyQuoteSpan(quote, src.text, src.sourceId);
+    if (span) {
+      return {
+        span,
+        sourceId: src.sourceId,
+        sourceLabel: src.sourceLabel,
+        matchedQuote: src.text.slice(span.start, span.end),
+      };
+    }
+  }
+  return null;
+}
+
+const CLARIFICATION_STOPWORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "will", "would",
+  "should", "could", "have", "has", "been", "being", "need", "needs", "want",
+  "wants", "make", "like", "just", "very", "also", "more", "some", "your",
+  "our", "are", "was", "were", "can", "not", "but", "about", "client", "project",
+  "website", "site", "page", "pages", "item", "value", "style", "visual", "design",
+  "feel", "look", "looks", "include", "using", "use", "only", "enough", "done",
+  "set", "per", "all", "any", "yes", "etc",
+]);
+
+const PLACEHOLDER_VALUE_REGEX = /^(?:tbd|to\s+be\s+confirmed|pending|unknown|unclear|maybe|not\s+sure|n\/a|-|\?)+$/i;
+
+function extractTokens(input: string): string[] {
+  return normalise(input)
+    .split(/[^a-z0-9]+/i)
+    .filter((tok) => tok.length >= 3 && !CLARIFICATION_STOPWORDS.has(tok));
+}
+
+function extractDigitGroups(input: string): string[] {
+  return Array.from(new Set(normalise(input).match(/\d+/g) ?? []));
+}
+
+function stripVagueTerms(input: string): string {
+  let out = normalise(input);
+  const sorted = [...VAGUE_TERMS_LIST].sort((a, b) => b.length - a.length);
+  for (const term of sorted) {
+    const escaped = normalise(term).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`(^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, "gi"), " ");
+  }
+  return out;
+}
+
+/**
+ * Checks whether a clarified value is concrete (not still vague/ambiguous)
+ * and genuinely supported by the verified evidence quote.
+ */
+export function assessClarificationEvidence(
+  clarifiedValue: string,
+  evidenceQuote: string,
+): { supported: boolean; reason?: string } {
+  const cleanValue = clarifiedValue.trim();
+  const cleanQuote = evidenceQuote.trim();
+
+  if (!cleanValue) {
+    return {
+      supported: false,
+      reason: "Enter a clarified value before approving.",
+    };
+  }
+  if (PLACEHOLDER_VALUE_REGEX.test(cleanValue)) {
+    return {
+      supported: false,
+      reason: "This value is still unresolved. Add concrete details or request a client reply.",
+    };
+  }
+  if (isPointInjectionLike({ text: cleanValue, quote: cleanQuote })) {
+    return {
+      supported: false,
+      reason: "Instruction-like text cannot be used to confirm a requirement.",
+    };
+  }
+
+  // Reject quotes that contain only vague/subjective terms with no concrete substance
+  const quoteDigits = extractDigitGroups(cleanQuote);
+  const quoteNonVagueTokens = extractTokens(stripVagueTerms(cleanQuote));
+  const quoteHasNonAscii = /[^\x00-\x7F]/.test(cleanQuote);
+  if (quoteDigits.length === 0 && quoteNonVagueTokens.length === 0 && !quoteHasNonAscii) {
+    return {
+      supported: false,
+      reason:
+        "The evidence quote is still too vague to confirm a concrete requirement. Add a client reply with specific details and quote that reply.",
+    };
+  }
+
+  // Reject clarified values that contain only vague adjectives/urgency words
+  const valueDigits = extractDigitGroups(cleanValue);
+  const valueNonVagueTokens = extractTokens(stripVagueTerms(cleanValue));
+  const valueHasNonAscii = /[^\x00-\x7F]/.test(cleanValue);
+  if (valueDigits.length === 0 && valueNonVagueTokens.length === 0 && !valueHasNonAscii) {
+    return {
+      supported: false,
+      reason:
+        "Clarified value is still ambiguous (only vague terms). Specify concrete details or ask the client for clarification.",
+    };
+  }
+
+  // Every numeric figure claimed in the clarified value must appear in the verified quote
+  const normQuote = normalise(cleanQuote);
+  const missingDigits = valueDigits.filter((d) => !normQuote.includes(d));
+  if (missingDigits.length > 0) {
+    return {
+      supported: false,
+      reason: `Unsupported figure(s) (${missingDigits.join(", ")}) are not present in the evidence quote. Add a client reply stating them first.`,
+    };
+  }
+
+  // For Latin-script quotes, ensure at least one concrete content token or digit overlaps
+  if (!quoteHasNonAscii && !valueHasNonAscii) {
+    const quoteTokens = new Set(extractTokens(cleanQuote));
+    const valueTokens = extractTokens(cleanValue);
+    const hasDigitOverlap = valueDigits.some((d) => quoteDigits.includes(d));
+    const hasTokenOverlap = valueTokens.some((tok) => {
+      if (quoteTokens.has(tok)) return true;
+      for (const qt of quoteTokens) {
+        if ((tok.length >= 4 && qt.startsWith(tok.slice(0, 4))) || (qt.length >= 4 && tok.startsWith(qt.slice(0, 4)))) {
+          return true;
+        }
+      }
+      return false;
+    });
+
+    if (!hasDigitOverlap && !hasTokenOverlap) {
+      return {
+        supported: false,
+        reason:
+          "The clarified value is not supported by the selected evidence quote. Quote the matching phrase from the original request or a client reply.",
+      };
+    }
+  }
+
+  return { supported: true };
+}
+
 /**
  * Finds occurrences of built-in vague terms inside the original text so they can be
  * displayed with a subtle dotted amber underline without modifying the source text.

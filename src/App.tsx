@@ -29,8 +29,10 @@ import { SAMPLE_REQUESTS } from "./data/samples.ts";
 import { getAiCallCount, subscribeAiCallCount } from "./services/gemini.ts";
 import {
   recalculateState,
+  resolveUnclearPoint,
   runAnalysis,
   runAnalysisFromSavedExtraction,
+  updateChecklistDecision,
   updateFromReply,
 } from "./services/orchestrator.ts";
 import type { AgentState, AgentStep, ChecklistId, ReviewStatus } from "./types.ts";
@@ -58,6 +60,7 @@ export default function App() {
   const [pulseKey, setPulseKey] = useState(0);
   const [hoveredGroup, setHoveredGroup] = useState<"confirmed" | "unclear" | "missing" | null>(null);
   const inputSectionRef = useRef<HTMLElement | null>(null);
+  const replySectionRef = useRef<HTMLDivElement | null>(null);
   const inFlightRef = useRef(false);
   const cooldownTimerRef = useRef<number | null>(null);
   const rateLimitTimerRef = useRef<number | null>(null);
@@ -276,40 +279,32 @@ export default function App() {
     });
   };
 
+  const handleResolveUnclear = (
+    pointId: string,
+    input: { clarifiedValue: string; evidenceQuote: string; reason?: string; approve: boolean },
+  ) => {
+    setAgentState((prev) => {
+      if (!prev) return prev;
+      return resolveUnclearPoint(prev, pointId, input).nextState;
+    });
+  };
+
+  const handleJumpToReply = useCallback(() => {
+    replySectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, []);
+
   const handleUpdateDecisionReview = (checklistId: ChecklistId, status: ReviewStatus) => {
     setAgentState((prev) => {
       if (!prev) return prev;
-      const nextDecisions = prev.decisions.map((d) =>
-        d.checklistId === checklistId ? { ...d, reviewStatus: status } : d,
-      );
-      const recalculated = recalculateState(prev, { decisions: nextDecisions });
-      const preservedDecisions = recalculated.decisions.map((d) => {
-        const match = nextDecisions.find((nd) => nd.checklistId === d.checklistId);
-        return match ? { ...d, reviewStatus: match.reviewStatus } : d;
-      });
-      const nextQuestions = recalculated.questions.filter((q) => {
-        const dec = preservedDecisions.find((d) => d.checklistId === q.checklistId);
-        return dec ? dec.reviewStatus !== "rejected" : true;
-      });
-      return {
-        ...recalculated,
-        decisions: preservedDecisions,
-        questions: nextQuestions,
-      };
+      const action = status === "approved" ? "approve" : status === "rejected" ? "reject" : "reset";
+      return updateChecklistDecision(prev, checklistId, { action }).nextState;
     });
   };
 
   const handleEditDecisionNote = (checklistId: ChecklistId, newText: string) => {
     setAgentState((prev) => {
       if (!prev) return prev;
-      return {
-        ...prev,
-        decisions: prev.decisions.map((d) =>
-          d.checklistId === checklistId
-            ? { ...d, summary: newText, reviewStatus: "approved" }
-            : d,
-        ),
-      };
+      return updateChecklistDecision(prev, checklistId, { action: "edit", value: newText }).nextState;
     });
   };
 
@@ -748,10 +743,14 @@ export default function App() {
                     <PointCardsSection
                       points={agentState.points}
                       decisions={agentState.decisions}
+                      originalText={agentState.originalText}
+                      replies={agentState.replies}
                       selectedPointId={selectedPointId}
                       onSelectPoint={handleSelectPoint}
                       onUpdatePointReview={handleUpdatePointReview}
                       onEditPointText={handleEditPointText}
+                      onResolveUnclear={handleResolveUnclear}
+                      onJumpToReply={handleJumpToReply}
                       onUpdateDecisionReview={handleUpdateDecisionReview}
                       onEditDecisionNote={handleEditDecisionNote}
                       onHoverGroup={setHoveredGroup}
@@ -777,13 +776,15 @@ export default function App() {
 
                     <RankedQuestionsPanel questions={agentState.questions} />
 
-                    <ClientReplyPanel
-                      replies={agentState.replies}
-                      latestChanges={agentState.latestChanges}
-                      isUpdating={isUpdatingReply}
-                      errorMessage={replyError}
-                      onSubmitReply={handleSubmitReply}
-                    />
+                    <div ref={replySectionRef} className="scroll-mt-24">
+                      <ClientReplyPanel
+                        replies={agentState.replies}
+                        latestChanges={agentState.latestChanges}
+                        isUpdating={isUpdatingReply}
+                        errorMessage={replyError}
+                        onSubmitReply={handleSubmitReply}
+                      />
+                    </div>
                   </div>
                 </div>
               )}

@@ -1,4 +1,5 @@
 import { WEBSITE_CHECKLIST } from "../data/checklist.ts";
+import { runProjectTypeChecks } from "./projectType.ts";
 import { rankQuestions } from "./ranker.ts";
 import { calculateReadiness } from "./readiness.ts";
 import {
@@ -181,6 +182,20 @@ export function runSelfChecks(): SelfCheckResult[] {
       detail: passed ? "Computed 31/100 (7.5 / 24) with correct verdict." : `Unexpected score: ${r.score}`,
     });
   }
+
+  // 11. Project-type detection suite (explicit, indirect, contextual intent, traps, typos, negation, languages, unsupported)
+  const ptChecks = runProjectTypeChecks();
+  ptChecks.forEach((pt, idx) => {
+    results.push({
+      id: `pt-${idx + 1}`,
+      name: pt.name,
+      category: "ProjectType",
+      passed: pt.pass,
+      detail: pt.pass
+        ? `Classified as "${pt.got}" as expected.`
+        : `Expected "${pt.expected}" but got "${pt.got}".`,
+    });
+  });
 
   return results;
 }

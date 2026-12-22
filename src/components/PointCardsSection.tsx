@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -6,17 +6,31 @@ import {
   Edit3,
   HelpCircle,
   Info,
+  MessageSquare,
   X,
 } from "lucide-react";
-import type { Decision, Point, ReviewStatus } from "../types.ts";
+import { isChecklistPlaceholderValue } from "../services/orchestrator.ts";
+import {
+  assessClarificationEvidence,
+  type QuoteSource,
+  verifyQuoteAcrossSources,
+} from "../services/validator.ts";
+import type { Decision, Point, ReplyRecord, ReviewStatus } from "../types.ts";
 
 interface PointCardsSectionProps {
   points: Point[];
   decisions: Decision[];
+  originalText?: string;
+  replies?: ReplyRecord[];
   selectedPointId: string | null;
   onSelectPoint: (pointId: string) => void;
   onUpdatePointReview: (pointId: string, status: ReviewStatus) => void;
   onEditPointText: (pointId: string, newText: string, newReason?: string) => void;
+  onResolveUnclear?: (
+    pointId: string,
+    input: { clarifiedValue: string; evidenceQuote: string; reason?: string; approve: boolean },
+  ) => void;
+  onJumpToReply?: () => void;
   onUpdateDecisionReview: (checklistId: Decision["checklistId"], status: ReviewStatus) => void;
   onEditDecisionNote: (checklistId: Decision["checklistId"], newText: string) => void;
   onHoverGroup?: (group: "confirmed" | "unclear" | "missing" | null) => void;
@@ -25,18 +39,32 @@ interface PointCardsSectionProps {
 export function PointCardsSection({
   points,
   decisions,
+  originalText = "",
+  replies = [],
   selectedPointId,
   onSelectPoint,
   onUpdatePointReview,
   onEditPointText,
+  onResolveUnclear,
+  onJumpToReply,
   onUpdateDecisionReview,
   onEditDecisionNote,
   onHoverGroup,
 }: PointCardsSectionProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
+  const [editEvidenceQuote, setEditEvidenceQuote] = useState("");
   const [editReason, setEditReason] = useState("");
+  const [checklistPromptId, setChecklistPromptId] = useState<string | null>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const quoteSources = useMemo<QuoteSource[]>(
+    () => [
+      { sourceId: "request", sourceLabel: "Request", text: originalText },
+      ...replies.map((r) => ({ sourceId: r.id, sourceLabel: r.label, text: r.text })),
+    ],
+    [originalText, replies],
+  );
 
   useEffect(() => {
     if (!selectedPointId) return;
@@ -50,6 +78,11 @@ export function PointCardsSection({
   const confirmedCtx = points.filter((p) => p.kind === "context_fact" && p.quoteVerified);
   const unclearPoints = points.filter((p) => p.kind === "unclear" || !p.quoteVerified);
   const missingDecisions = decisions.filter((d) => d.state === "missing");
+  const approvedChecklistDecisions = decisions.filter(
+    (d) =>
+      (d.state === "confirmed" || d.state === "not_required") &&
+      d.sourceLabel === "Checklist (approved)",
+  );
 
   const reviewedPoints = points.filter(
     (p) => p.reviewStatus === "approved" || p.reviewStatus === "rejected",
@@ -57,19 +90,41 @@ export function PointCardsSection({
   const reviewedMissing = missingDecisions.filter(
     (d) => d.reviewStatus === "approved" || d.reviewStatus === "rejected",
   ).length;
-  const totalReviewable = points.length + missingDecisions.length;
-  const totalReviewed = reviewedPoints + reviewedMissing;
+  const totalReviewable = points.length + missingDecisions.length + approvedChecklistDecisions.length;
+  const totalReviewed = reviewedPoints + reviewedMissing + approvedChecklistDecisions.length;
 
   const startEditPoint = (pt: Point) => {
     setEditingId(pt.id);
-    setEditValue(pt.text);
+    setEditValue(pt.clarifiedValue ?? pt.text);
+    setEditEvidenceQuote(pt.draftEvidenceQuote ?? pt.quote ?? "");
     setEditReason(pt.reason || "");
   };
 
   const saveEditPoint = (pt: Point) => {
+    if (pt.kind === "unclear" && onResolveUnclear) {
+      onResolveUnclear(pt.id, {
+        clarifiedValue: editValue.trim(),
+        evidenceQuote: editEvidenceQuote.trim(),
+        reason: editReason.trim(),
+        approve: false,
+      });
+      setEditingId(null);
+      return;
+    }
     if (editValue.trim()) {
       onEditPointText(pt.id, editValue.trim(), pt.kind === "unclear" ? editReason.trim() : undefined);
     }
+    setEditingId(null);
+  };
+
+  const saveAndApproveUnclear = (pt: Point) => {
+    if (!onResolveUnclear) return;
+    onResolveUnclear(pt.id, {
+      clarifiedValue: editValue.trim(),
+      evidenceQuote: editEvidenceQuote.trim(),
+      reason: editReason.trim(),
+      approve: true,
+    });
     setEditingId(null);
   };
 
@@ -155,40 +210,136 @@ export function PointCardsSection({
         </div>
 
         {isEditing ? (
-          <div className="space-y-2 my-2" onClick={(e) => e.stopPropagation()}>
-            <label className="sr-only" htmlFor={`edit-pt-${pt.id}`}>
-              Edit item text
-            </label>
-            <input
-              id={`edit-pt-${pt.id}`}
-              type="text"
-              value={editValue}
-              onChange={(e) => setEditValue(e.target.value)}
-              className="w-full rounded-lg border border-[#00F5D4]/60 bg-[#040A1A] px-3 py-1.5 text-sm text-white"
-            />
-            {pt.kind === "unclear" && (
-              <div>
-                <label className="sr-only" htmlFor={`edit-reason-${pt.id}`}>
-                  Edit vagueness reason
-                </label>
-                <input
-                  id={`edit-reason-${pt.id}`}
-                  type="text"
-                  placeholder="Why it is vague"
-                  value={editReason}
-                  onChange={(e) => setEditReason(e.target.value)}
-                  className="w-full rounded-lg border border-white/15 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
-                />
+          <div className="space-y-2.5 my-2" onClick={(e) => e.stopPropagation()}>
+            {badgeKind === "unclear" && (
+              <div className="rounded-lg border border-white/10 bg-[#040A1A]/75 px-3 py-2 text-xs text-[#CBD5E1] space-y-1">
+                <p>
+                  <span className="font-semibold text-[#FDE68A]">Original wording:</span>{" "}
+                  {pt.originalText ?? pt.text}
+                </p>
+                {(pt.originalQuote ?? pt.quote) && (
+                  <p>
+                    <span className="font-semibold text-[#CBD5E1]">Original quote:</span>{" "}
+                    <span className="italic">&ldquo;{pt.originalQuote ?? pt.quote}&rdquo;</span>
+                  </p>
+                )}
               </div>
             )}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => saveEditPoint(pt)}
-                className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer"
+
+            <div>
+              <label
+                className="block text-[11px] font-medium text-[#CBD5E1] mb-1"
+                htmlFor={`edit-pt-${pt.id}`}
               >
-                Save edit
-              </button>
+                {badgeKind === "unclear" ? "Clarified value" : "Edit item text"}
+              </label>
+              <input
+                id={`edit-pt-${pt.id}`}
+                type="text"
+                value={editValue}
+                onChange={(e) => setEditValue(e.target.value)}
+                placeholder="Enter the clarified requirement or concrete value"
+                className="w-full rounded-lg border border-[#00F5D4]/60 bg-[#040A1A] px-3 py-1.5 text-sm text-white"
+              />
+            </div>
+
+            {badgeKind === "unclear" && (
+              <>
+                <div>
+                  <label
+                    className="block text-[11px] font-medium text-[#CBD5E1] mb-1"
+                    htmlFor={`edit-quote-${pt.id}`}
+                  >
+                    Evidence quote (exact text from original request or a client reply)
+                  </label>
+                  <textarea
+                    id={`edit-quote-${pt.id}`}
+                    rows={2}
+                    value={editEvidenceQuote}
+                    onChange={(e) => setEditEvidenceQuote(e.target.value)}
+                    placeholder="Paste exact wording from the request or client reply"
+                    className="w-full rounded-lg border border-white/20 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
+                  />
+                  {(() => {
+                    const liveMatch = editEvidenceQuote.trim()
+                      ? verifyQuoteAcrossSources(editEvidenceQuote.trim(), quoteSources)
+                      : null;
+                    if (!editEvidenceQuote.trim()) {
+                      return (
+                        <p className="mt-1 text-[11px] text-[#FDE68A]">
+                          Required to confirm: quote exact wording from Request or a Client reply.
+                        </p>
+                      );
+                    }
+                    if (!liveMatch) {
+                      return (
+                        <p className="mt-1 text-[11px] text-[#FDA4AF]">
+                          Not found verbatim in Request or any Client reply.
+                        </p>
+                      );
+                    }
+                    const liveAssessment = assessClarificationEvidence(
+                      editValue.trim(),
+                      liveMatch.matchedQuote,
+                    );
+                    if (!liveAssessment.supported) {
+                      return (
+                        <p className="mt-1 text-[11px] text-[#FDE68A]">
+                          Quote matched in {liveMatch.sourceLabel}, but cannot confirm yet: {liveAssessment.reason}
+                        </p>
+                      );
+                    }
+                    return (
+                      <p className="mt-1 text-[11px] text-[#4ADE80]">
+                        Verified match in {liveMatch.sourceLabel} &mdash; ready to confirm and sync to brief.
+                      </p>
+                    );
+                  })()}
+                </div>
+
+                <div>
+                  <label className="sr-only" htmlFor={`edit-reason-${pt.id}`}>
+                    Edit vagueness reason
+                  </label>
+                  <input
+                    id={`edit-reason-${pt.id}`}
+                    type="text"
+                    placeholder="Why it is vague (optional)"
+                    value={editReason}
+                    onChange={(e) => setEditReason(e.target.value)}
+                    className="w-full rounded-lg border border-white/15 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
+                  />
+                </div>
+              </>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {badgeKind === "unclear" && onResolveUnclear ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => saveAndApproveUnclear(pt)}
+                    className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer"
+                  >
+                    Save &amp; approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => saveEditPoint(pt)}
+                    className="cta-ghost rounded-full px-3.5 py-1 text-xs font-medium cursor-pointer"
+                  >
+                    Save draft
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => saveEditPoint(pt)}
+                  className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer"
+                >
+                  Save edit
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setEditingId(null)}
@@ -196,14 +347,72 @@ export function PointCardsSection({
               >
                 Cancel
               </button>
+              {badgeKind === "unclear" && onJumpToReply && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingId(null);
+                    onJumpToReply();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#38F2CF]/35 px-3 py-1 text-xs font-medium text-[#38F2CF] hover:bg-[#38F2CF]/10 cursor-pointer"
+                >
+                  <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                  Add client reply
+                </button>
+              )}
             </div>
           </div>
         ) : (
           <>
-            <p className={`text-sm font-medium text-white ${isRejected ? "line-through" : ""}`}>
-              {pt.text}
-            </p>
-            {pt.quote && (
+            {badgeKind === "unclear" && pt.originalText && pt.originalText !== pt.text ? (
+              <p className={`text-sm font-medium text-white ${isRejected ? "line-through" : ""}`}>
+                {pt.originalText}
+              </p>
+            ) : (
+              <p className={`text-sm font-medium text-white ${isRejected ? "line-through" : ""}`}>
+                {pt.text}
+              </p>
+            )}
+
+            {badgeKind === "unclear" && pt.clarifiedValue && (
+              <p className="mt-1.5 text-xs text-[#E2ECFF]">
+                <span className="font-semibold text-[#00F5D4]">Clarified value:</span>{" "}
+                {pt.clarifiedValue}
+              </p>
+            )}
+
+            {badgeKind !== "unclear" && pt.clarifiedByUser && pt.originalText && (
+              <p className="mt-1 text-xs text-[#CBD5E1]">
+                <span className="font-semibold text-[#94A8CE]">Original wording:</span>{" "}
+                {pt.originalText}
+              </p>
+            )}
+
+            {(pt.originalQuote ?? pt.quote) && badgeKind === "unclear" && (
+              <p className="mt-1.5 text-xs text-[#D6E0F5] leading-relaxed">
+                <span className="italic">&ldquo;{pt.originalQuote ?? pt.quote}&rdquo;</span>
+                {pt.quoteVerified ? (
+                  <span className="ml-2 text-[11px] font-semibold text-[#4ADE80]">
+                    (exact match)
+                  </span>
+                ) : (
+                  <span className="ml-2 text-[11px] font-semibold text-[#FDA4AF]">
+                    (unverified quote)
+                  </span>
+                )}
+              </p>
+            )}
+
+            {badgeKind === "unclear" &&
+              pt.draftEvidenceQuote &&
+              pt.draftEvidenceQuote !== (pt.originalQuote ?? pt.quote) && (
+                <p className="mt-1 text-xs text-[#CBD5E1] leading-relaxed">
+                  <span className="font-semibold text-[#94A8CE]">Draft evidence:</span>{" "}
+                  <span className="italic">&ldquo;{pt.draftEvidenceQuote}&rdquo;</span>
+                </p>
+              )}
+
+            {badgeKind !== "unclear" && pt.quote && (
               <p className="mt-1.5 text-xs text-[#D6E0F5] leading-relaxed">
                 <span className="italic">&ldquo;{pt.quote}&rdquo;</span>
                 {pt.quoteVerified ? (
@@ -217,10 +426,40 @@ export function PointCardsSection({
                 )}
               </p>
             )}
+
+            {badgeKind !== "unclear" &&
+              pt.clarifiedByUser &&
+              pt.originalQuote &&
+              pt.originalQuote !== pt.quote && (
+                <p className="mt-1 text-[11px] text-[#94A8CE] leading-relaxed">
+                  <span className="font-semibold">Original quote:</span>{" "}
+                  <span className="italic">&ldquo;{pt.originalQuote}&rdquo;</span>
+                </p>
+              )}
+
             {badgeKind === "unclear" && pt.reason && (
               <p className="mt-1.5 text-xs text-[#FDE68A]">
                 <span className="font-semibold">Why flagged:</span> {pt.reason}
               </p>
+            )}
+
+            {badgeKind === "unclear" && pt.clarificationFeedback && (
+              <div className="mt-2 rounded-lg border border-[#FBBF24]/40 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#FDE68A] flex flex-wrap items-center justify-between gap-2">
+                <span>{pt.clarificationFeedback}</span>
+                {onJumpToReply && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onJumpToReply();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#FBBF24]/50 px-2.5 py-0.5 text-[11px] font-medium text-[#FEF08A] hover:bg-[#F59E0B]/20 cursor-pointer shrink-0"
+                  >
+                    <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                    Go to Client Reply
+                  </button>
+                )}
+              </div>
             )}
           </>
         )}
@@ -231,8 +470,18 @@ export function PointCardsSection({
         >
           <button
             type="button"
-            onClick={() => onUpdatePointReview(pt.id, isApproved ? "pending" : "approved")}
-            aria-label={`Approve ${pt.text}`}
+            onClick={() => {
+              if (badgeKind === "unclear" && onResolveUnclear) {
+                onResolveUnclear(pt.id, {
+                  clarifiedValue: pt.clarifiedValue ?? pt.text,
+                  evidenceQuote: pt.draftEvidenceQuote ?? pt.quote,
+                  approve: true,
+                });
+                return;
+              }
+              onUpdatePointReview(pt.id, isApproved ? "pending" : "approved");
+            }}
+            aria-label={`Approve ${pt.originalText ?? pt.text}`}
             className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
               isApproved
                 ? "bg-[#22C55E] text-[#041D0E] font-semibold"
@@ -245,7 +494,7 @@ export function PointCardsSection({
           <button
             type="button"
             onClick={() => startEditPoint(pt)}
-            aria-label={`Edit ${pt.text}`}
+            aria-label={`Edit ${pt.originalText ?? pt.text}`}
             className="inline-flex items-center gap-1 rounded-full border border-white/15 px-3 py-1 text-xs font-medium text-[#E2ECFF] hover:border-[#00F5D4] hover:text-[#00F5D4] cursor-pointer"
           >
             <Edit3 className="h-3 w-3" aria-hidden="true" />
@@ -254,7 +503,7 @@ export function PointCardsSection({
           <button
             type="button"
             onClick={() => onUpdatePointReview(pt.id, isRejected ? "pending" : "rejected")}
-            aria-label={`Reject ${pt.text}`}
+            aria-label={`Reject ${pt.originalText ?? pt.text}`}
             className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
               isRejected
                 ? "bg-[#F43F5E] text-white font-semibold"
@@ -418,24 +667,36 @@ export function PointCardsSection({
                         type="text"
                         value={editValue}
                         onChange={(e) => setEditValue(e.target.value)}
+                        placeholder="Enter confirmed value (e.g. amount, date, or Not required)"
                         className="w-full rounded-lg border border-[#00F5D4]/60 bg-[#040A1A] px-3 py-1.5 text-sm text-white"
                       />
+                      {checklistPromptId === d.checklistId && (
+                        <p className="text-[11px] text-[#FDE68A]">
+                          Enter a confirmed value before approving this checklist item (no source quote needed).
+                        </p>
+                      )}
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => {
-                            if (editValue.trim()) {
+                            if (editValue.trim() && !isChecklistPlaceholderValue(editValue)) {
                               onEditDecisionNote(d.checklistId, editValue.trim());
+                              setChecklistPromptId(null);
+                              setEditingId(null);
+                            } else {
+                              setChecklistPromptId(d.checklistId);
                             }
-                            setEditingId(null);
                           }}
                           className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer"
                         >
-                          Save edit
+                          Save &amp; approve
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEditingId(null)}
+                          onClick={() => {
+                            setChecklistPromptId(null);
+                            setEditingId(null);
+                          }}
                           className="cta-ghost rounded-full px-3.5 py-1 text-xs font-medium cursor-pointer"
                         >
                           Cancel
@@ -456,7 +717,19 @@ export function PointCardsSection({
                   <div className="mt-3 flex flex-wrap items-center gap-2 pt-2.5 border-t border-white/10">
                     <button
                       type="button"
-                      onClick={() => onUpdateDecisionReview(d.checklistId, isApproved ? "pending" : "approved")}
+                      onClick={() => {
+                        if (isApproved) {
+                          onUpdateDecisionReview(d.checklistId, "pending");
+                          return;
+                        }
+                        if (isChecklistPlaceholderValue(d.summary)) {
+                          setEditingId(`missing-${d.checklistId}`);
+                          setEditValue("");
+                          setChecklistPromptId(d.checklistId);
+                          return;
+                        }
+                        onUpdateDecisionReview(d.checklistId, "approved");
+                      }}
                       aria-label={`Approve missing decision ${d.label}`}
                       className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
                         isApproved
@@ -471,7 +744,8 @@ export function PointCardsSection({
                       type="button"
                       onClick={() => {
                         setEditingId(`missing-${d.checklistId}`);
-                        setEditValue(d.summary);
+                        setEditValue(isChecklistPlaceholderValue(d.summary) ? "" : d.summary);
+                        setChecklistPromptId(null);
                       }}
                       aria-label={`Edit missing decision ${d.label}`}
                       className="inline-flex items-center gap-1 rounded-full border border-white/15 px-3 py-1 text-xs font-medium text-[#E2ECFF] hover:border-[#00F5D4] hover:text-[#00F5D4] cursor-pointer"
@@ -481,7 +755,10 @@ export function PointCardsSection({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onUpdateDecisionReview(d.checklistId, isRejected ? "pending" : "rejected")}
+                      onClick={() => {
+                        setChecklistPromptId(null);
+                        onUpdateDecisionReview(d.checklistId, isRejected ? "pending" : "rejected");
+                      }}
                       aria-label={`Reject missing decision ${d.label}`}
                       className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
                         isRejected
@@ -499,8 +776,117 @@ export function PointCardsSection({
           </div>
         ) : (
           <p className="rounded-xl border border-dashed border-white/15 bg-[#070F26]/55 px-4 py-3 text-xs text-[#94A8CE]">
-            All checklist decisions have been addressed by the client.
+            All checklist decisions have been addressed.
           </p>
+        )}
+
+        {approvedChecklistDecisions.length > 0 && (
+          <div className="space-y-2.5 pt-3">
+            <h4 className="text-xs font-semibold text-[#86EFAC] flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Confirmed checklist decisions ({approvedChecklistDecisions.length})
+            </h4>
+            {approvedChecklistDecisions.map((d, idx) => {
+              const isEditing = editingId === `approved-checklist-${d.checklistId}`;
+              return (
+                <div
+                  key={d.checklistId}
+                  style={{ animationDelay: `${Math.min(idx * 50, 300)}ms` }}
+                  className="card-confirmed rounded-2xl p-4 animate-card-in"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#4ADE80]/50 bg-[#22C55E]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#86EFAC]">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        Confirmed
+                      </span>
+                      <span className="inline-flex items-center rounded-full bg-white/8 border border-white/12 px-2.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
+                        {d.sourceLabel}
+                      </span>
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4ADE80]">
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      Approved
+                    </span>
+                  </div>
+
+                  {isEditing ? (
+                    <div className="space-y-2 my-2">
+                      <label className="sr-only" htmlFor={`edit-approved-chk-${d.checklistId}`}>
+                        Edit confirmed checklist decision
+                      </label>
+                      <input
+                        id={`edit-approved-chk-${d.checklistId}`}
+                        type="text"
+                        value={editValue}
+                        onChange={(e) => setEditValue(e.target.value)}
+                        className="w-full rounded-lg border border-[#00F5D4]/60 bg-[#040A1A] px-3 py-1.5 text-sm text-white"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editValue.trim() && !isChecklistPlaceholderValue(editValue)) {
+                              onEditDecisionNote(d.checklistId, editValue.trim());
+                            }
+                            setEditingId(null);
+                          }}
+                          className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer"
+                        >
+                          Save update
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="cta-ghost rounded-full px-3.5 py-1 text-xs font-medium cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <p className="text-sm font-medium text-white">{d.label}</p>
+                      <p className="mt-1 text-xs text-[#D6E0F5]">{d.summary}</p>
+                    </>
+                  )}
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2 pt-2.5 border-t border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateDecisionReview(d.checklistId, "pending")}
+                      aria-label={`Unapprove checklist decision ${d.label}`}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#22C55E] px-3 py-1 text-xs font-semibold text-[#041D0E] cursor-pointer"
+                    >
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                      Approved
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(`approved-checklist-${d.checklistId}`);
+                        setEditValue(d.summary);
+                      }}
+                      aria-label={`Edit confirmed checklist decision ${d.label}`}
+                      className="inline-flex items-center gap-1 rounded-full border border-white/15 px-3 py-1 text-xs font-medium text-[#E2ECFF] hover:border-[#00F5D4] hover:text-[#00F5D4] cursor-pointer"
+                    >
+                      <Edit3 className="h-3 w-3" aria-hidden="true" />
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateDecisionReview(d.checklistId, "rejected")}
+                      aria-label={`Reject confirmed checklist decision ${d.label}`}
+                      className="inline-flex items-center gap-1 rounded-full border border-white/15 px-3 py-1 text-xs font-medium text-[#E2ECFF] hover:border-[#FB7185] hover:text-[#FDA4AF] cursor-pointer"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     </section>
