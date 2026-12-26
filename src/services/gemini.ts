@@ -4,6 +4,7 @@ import type {
   RawExtractionResult,
   RawReplyExtractionResult,
 } from "../types.ts";
+import { getChecklistForCategory } from "../data/checklist.ts";
 import { getAuthHeaders } from "./projectsApi.ts";
 
 /**
@@ -14,6 +15,7 @@ import { getAuthHeaders } from "./projectsApi.ts";
 export const MODEL = "gemini-3.5-flash-lite";
 
 const RETRY_DELAY_MS = 5000;
+const REQUEST_TIMEOUT_MS = 25000;
 
 let aiCallCount = 0;
 const aiCallListeners = new Set<(count: number) => void>();
@@ -107,14 +109,22 @@ async function postJsonWithSingleRetry<T>(
     try {
       const authHeaders = await getAuthHeaders();
       recordAiCall();
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...authHeaders,
-        },
-        body: JSON.stringify(body),
-      });
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...authHeaders,
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       emitGuestUsageFromHeaders(response.headers);
 
@@ -163,12 +173,35 @@ async function postJsonWithSingleRetry<T>(
         err instanceof GeminiServiceError
           ? err
           : (() => {
+              if (err instanceof DOMException && err.name === "AbortError") {
+                return new GeminiServiceError(
+                  "Request timed out. Please check your connection and try again.",
+                  "TIMEOUT",
+                  true,
+                  504,
+                );
+              }
+              if (typeof err === "object" && err && (err as { name?: string }).name === "AbortError") {
+                return new GeminiServiceError(
+                  "Request timed out. Please check your connection and try again.",
+                  "TIMEOUT",
+                  true,
+                  504,
+                );
+              }
               const maybeAuth = err as { status?: number; code?: string };
               const status = typeof maybeAuth?.status === "number" ? maybeAuth.status : 0;
               const code = typeof maybeAuth?.code === "string" ? maybeAuth.code : "NETWORK_ERROR";
               const nonRetryable = status === 401 || status === 403 || code === "AUTH_REQUIRED" || code === "INVALID_TOKEN";
+              const isOffline =
+                (typeof navigator !== "undefined" && navigator.onLine === false) ||
+                (err instanceof TypeError && /fetch|network/i.test(err.message));
               return new GeminiServiceError(
-                err instanceof Error ? err.message : "Network error reaching server.",
+                isOffline
+                  ? "Network connection lost. Check your internet connection and try again."
+                  : err instanceof Error
+                    ? err.message
+                    : "Network error reaching server.",
                 code,
                 !nonRetryable,
                 status,
@@ -213,10 +246,28 @@ export async function extractPointsWithGemini(
     simulateFailure,
   );
 
-  if (!result || !Array.isArray(result.points)) {
+  if (!result || typeof result !== "object" || !Array.isArray(result.points)) {
     throw new GeminiServiceError("Extraction response missing points array.", "BAD_JSON", false, 502);
   }
-  return result;
+  const allowedIds = new Set<string>(getChecklistForCategory(category).map((c) => c.id));
+  const sanitizedPoints = result.points
+    .filter((p) => Boolean(p && typeof p === "object" && typeof p.text === "string" && typeof p.quote === "string"))
+    .map((p, idx) => ({
+      id: typeof p.id === "string" && p.id.trim() ? p.id : `p${idx + 1}`,
+      kind:
+        p.kind === "requirement" || p.kind === "context_fact" || p.kind === "unclear"
+          ? p.kind
+          : ("unclear" as const),
+      text: p.text,
+      quote: p.quote,
+      checklistId: p.checklistId && allowedIds.has(p.checklistId) ? p.checklistId : null,
+      reason: typeof p.reason === "string" ? p.reason : "",
+      vagueTerms: Array.isArray(p.vagueTerms) ? p.vagueTerms.filter((t): t is string => typeof t === "string") : [],
+    }));
+  return {
+    projectType: typeof result.projectType === "string" ? result.projectType : category,
+    points: sanitizedPoints,
+  };
 }
 
 export async function correctQuotesWithGemini(
@@ -232,7 +283,7 @@ export async function correctQuotesWithGemini(
   if (!result || !Array.isArray(result.corrections)) {
     return [];
   }
-  return result.corrections;
+  return result.corrections.filter((c) => Boolean(c && typeof c.id === "string" && typeof c.quote === "string"));
 }
 
 export async function extractReplyWithGemini(
@@ -249,10 +300,24 @@ export async function extractReplyWithGemini(
     simulateFailure,
   );
 
-  if (!result || !Array.isArray(result.decisions)) {
+  if (!result || typeof result !== "object" || !Array.isArray(result.decisions)) {
     throw new GeminiServiceError("Reply extraction response missing decisions array.", "BAD_JSON", false, 502);
   }
-  return result;
+  const allowedIds = new Set<string>(getChecklistForCategory(category).map((c) => c.id));
+  const sanitized = result.decisions.filter(
+    (d) =>
+      Boolean(
+        d &&
+          typeof d === "object" &&
+          typeof d.checklistId === "string" &&
+          allowedIds.has(d.checklistId) &&
+          typeof d.subField === "string" &&
+          typeof d.value === "string" &&
+          typeof d.quote === "string" &&
+          (d.state === "confirmed" || d.state === "not_required" || d.state === "unclear"),
+      ),
+  );
+  return { decisions: sanitized };
 }
 
 export async function detectConflictsWithGemini(
@@ -273,5 +338,18 @@ export async function detectConflictsWithGemini(
   if (!result || !Array.isArray(result.suggestions)) {
     return { suggestions: [] };
   }
-  return result;
+  const allowedIds = new Set<string>(getChecklistForCategory(category).map((c) => c.id));
+  return {
+    suggestions: result.suggestions.filter(
+      (s) =>
+        Boolean(
+          s &&
+            (s.type === "contradiction" || s.type === "tension") &&
+            allowedIds.has(s.decisionA) &&
+            allowedIds.has(s.decisionB) &&
+            typeof s.quoteA === "string" &&
+            typeof s.quoteB === "string",
+        ),
+    ),
+  };
 }

@@ -95,6 +95,7 @@ export default function App() {
   const [agentState, setAgentState] = useState<AgentState | null>(null);
   const [liveSteps, setLiveSteps] = useState<AgentStep[]>([]);
   const [isAnalysing, setIsAnalysing] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | undefined>(undefined);
   const [isUpdatingReply, setIsUpdatingReply] = useState(false);
   const [replyError, setReplyError] = useState<string | undefined>(undefined);
 
@@ -120,14 +121,16 @@ export default function App() {
   const inputSectionRef = useRef<HTMLElement | null>(null);
   const replySectionRef = useRef<HTMLDivElement | null>(null);
   const inFlightRef = useRef(false);
+  const saveInFlightRef = useRef(false);
+  const replyInFlightRef = useRef(false);
   const cooldownTimerRef = useRef<number | null>(null);
   const rateLimitTimerRef = useRef<number | null>(null);
   const rateLimitResolveRef = useRef<(() => void) | null>(null);
 
   const [guestUsage, setGuestUsage] = useState<{ used: number; limit: number; remaining: number }>({
     used: 0,
-    limit: 3,
-    remaining: 3,
+    limit: 5,
+    remaining: 5,
   });
   const [guestModalOpen, setGuestModalOpen] = useState(false);
   const [guestModalReason, setGuestModalReason] = useState<GuestLimitModalReason>("limit");
@@ -191,6 +194,8 @@ export default function App() {
     if (sig === lastSavedSigRef.current) return;
 
     const timer = window.setTimeout(async () => {
+      if (saveInFlightRef.current) return;
+      saveInFlightRef.current = true;
       const allHist = agentState.historyEvents ?? [];
       const newEvents = allHist.slice(lastSavedHistCountRef.current);
       setSaveStatus("saving");
@@ -208,7 +213,9 @@ export default function App() {
         void refreshProjects();
       } catch (err) {
         setSaveStatus("error");
-        setSaveError(err instanceof Error ? err.message : "Auto-save failed.");
+        setSaveError(err instanceof Error ? err.message : "Auto-save failed. Your changes remain on screen.");
+      } finally {
+        saveInFlightRef.current = false;
       }
     }, 900);
 
@@ -322,6 +329,7 @@ export default function App() {
 
     inFlightRef.current = true;
     setIsAnalysing(true);
+    setAnalysisError(undefined);
     setLiveSteps([]);
     setReplyError(undefined);
     setSelectedPointId(null);
@@ -351,7 +359,11 @@ export default function App() {
         void refreshGuestUsage();
         return;
       }
-      throw err;
+      setAnalysisError(
+        err instanceof Error
+          ? err.message
+          : "Analysis failed unexpectedly. Your brief text is still on screen — please retry.",
+      );
     } finally {
       inFlightRef.current = false;
       setIsAnalysing(false);
@@ -389,7 +401,8 @@ export default function App() {
   };
 
   const handleSaveProject = async () => {
-    if (!agentState || agentState.status !== "complete") return;
+    if (!agentState || agentState.status !== "complete" || saveInFlightRef.current) return;
+    saveInFlightRef.current = true;
     const category = agentState.category ?? "website";
     const fallbackName = `${CATEGORY_LABELS[category]}: ${agentState.originalText.slice(0, 42).trim()}`;
     const name = (projectNameDraft.trim() || agentState.projectName || fallbackName).slice(0, 120);
@@ -441,6 +454,8 @@ export default function App() {
     } catch (err) {
       setSaveStatus("error");
       setSaveError(err instanceof Error ? err.message : "Could not save project.");
+    } finally {
+      saveInFlightRef.current = false;
     }
   };
 
@@ -519,6 +534,7 @@ export default function App() {
     setHoveredGroup(null);
     setPulseKey(0);
     setIsAnalysing(false);
+    setAnalysisError(undefined);
     setIsUpdatingReply(false);
     setSaveStatus("idle");
     setSaveError(undefined);
@@ -526,6 +542,8 @@ export default function App() {
     lastSavedSigRef.current = null;
     lastSavedHistCountRef.current = 0;
     inFlightRef.current = false;
+    saveInFlightRef.current = false;
+    replyInFlightRef.current = false;
   };
 
   // Clear in-memory project state and analysis cache on sign-out, account switch, or leaving guest mode.
@@ -546,6 +564,7 @@ export default function App() {
       setHoveredGroup(null);
       setPulseKey(0);
       setIsAnalysing(false);
+      setAnalysisError(undefined);
       setIsUpdatingReply(false);
       setSavedProjects([]);
       setProjectsError(undefined);
@@ -557,6 +576,8 @@ export default function App() {
       lastSavedSigRef.current = null;
       lastSavedHistCountRef.current = 0;
       inFlightRef.current = false;
+      saveInFlightRef.current = false;
+      replyInFlightRef.current = false;
     });
   }, [registerBoundaryListener]);
 
@@ -720,25 +741,48 @@ export default function App() {
     });
   };
 
-  const handleSubmitReply = async (replyText: string) => {
-    if (!agentState || isUpdatingReply || (rateLimitInfo && rateLimitInfo.remaining > 0)) return;
+  const handleSubmitReply = async (replyText: string): Promise<boolean> => {
+    if (
+      !agentState ||
+      replyInFlightRef.current ||
+      isUpdatingReply ||
+      (rateLimitInfo && rateLimitInfo.remaining > 0)
+    ) {
+      return false;
+    }
+    replyInFlightRef.current = true;
     setIsUpdatingReply(true);
     setReplyError(undefined);
 
-    const { nextState, error, rateLimitRetryAfterSeconds } = await updateFromReply(
-      agentState,
-      replyText,
-      { simulateFailure },
-    );
+    try {
+      const { nextState, error, rateLimitRetryAfterSeconds } = await updateFromReply(
+        agentState,
+        replyText,
+        { simulateFailure },
+      );
 
-    setAgentState(nextState);
-    if (error) {
-      setReplyError(error);
+      setAgentState(nextState);
+      if (error) {
+        setReplyError(error);
+      }
+      if (rateLimitRetryAfterSeconds && rateLimitRetryAfterSeconds > 0) {
+        void waitForRateLimitCountdown(
+          rateLimitRetryAfterSeconds,
+          error || "API rate limit reached (429).",
+        );
+      }
+      return !error;
+    } catch (err) {
+      setReplyError(
+        err instanceof Error
+          ? err.message
+          : "Could not process the client reply. Your draft has been kept — please retry.",
+      );
+      return false;
+    } finally {
+      replyInFlightRef.current = false;
+      setIsUpdatingReply(false);
     }
-    if (rateLimitRetryAfterSeconds && rateLimitRetryAfterSeconds > 0) {
-      void waitForRateLimitCountdown(rateLimitRetryAfterSeconds, error || "API rate limit reached (429).");
-    }
-    setIsUpdatingReply(false);
   };
 
   // Derive real 3D robot mood from actual user/agent state (never faked!)
@@ -1033,6 +1077,27 @@ export default function App() {
                 </div>
               </section>
 
+              {/* Analysis error banner (preserves request text and any existing results on screen) */}
+              {!isAnalysing && analysisError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#F43F5E]/60 bg-[#F43F5E]/15 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm text-[#FECDD3] animate-card-in"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 text-[#FB7185] shrink-0" aria-hidden="true" />
+                    <span className="break-words">{analysisError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleAnalyse()}
+                    disabled={isAnalyseBlocked}
+                    className="rounded-full border border-[#F43F5E]/50 bg-[#F43F5E]/20 px-3.5 py-1 text-xs font-medium text-white hover:bg-[#F43F5E]/30 disabled:opacity-45 cursor-pointer shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
               {/* Live 429 rate-limit countdown banner */}
               {rateLimitInfo && rateLimitInfo.remaining > 0 && (
                 <div
@@ -1231,8 +1296,18 @@ export default function App() {
                             ? "Save changes"
                             : "Save Project"}
                     </button>
-                    {saveStatus === "error" && saveError && (
-                      <span className="text-[11px] text-[#FDA4AF]">{saveError}</span>
+                    {saveStatus === "error" && (
+                      <div role="alert" className="inline-flex flex-wrap items-center gap-2 text-[11px] text-[#FDA4AF]">
+                        <span className="font-semibold text-[#FB7185]">Not saved</span>
+                        {saveError && <span>&mdash; {saveError}</span>}
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveProject()}
+                          className="rounded-full border border-[#F43F5E]/50 bg-[#F43F5E]/15 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-[#F43F5E]/30 cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>

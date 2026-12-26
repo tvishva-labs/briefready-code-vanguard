@@ -31,6 +31,141 @@ const EXTRACT_MAX_OUTPUT_TOKENS = 1200;
 const CORRECTION_MAX_OUTPUT_TOKENS = 500;
 const REPLY_MAX_OUTPUT_TOKENS = 700;
 const CONFLICT_MAX_OUTPUT_TOKENS = 800;
+const SERVER_GEMINI_TIMEOUT_MS = 22000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label = "Gemini request timed out."): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`TIMEOUT: ${label}`));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function validateExtractionOutput(
+  parsed: unknown,
+  category: ProjectCategory,
+): { ok: true; value: { projectType: string; points: unknown[] } } | { ok: false; error: string } {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "Gemini returned an unexpected extraction object." };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.points)) {
+    return { ok: false, error: "Gemini extraction response is missing a points array." };
+  }
+  const allowed = new Set<string>(CHECKLIST_BY_CATEGORY[category]);
+  const sanitizedPoints = obj.points
+    .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object" && !Array.isArray(p)))
+    .filter((p) => typeof p.text === "string" && typeof p.quote === "string")
+    .map((p, idx) => {
+      const rawKind = typeof p.kind === "string" ? p.kind : "unclear";
+      const kind = rawKind === "requirement" || rawKind === "context_fact" || rawKind === "unclear" ? rawKind : "unclear";
+      const rawCid = typeof p.checklistId === "string" ? p.checklistId : null;
+      const checklistId = rawCid && allowed.has(rawCid) ? rawCid : null;
+      return {
+        id: typeof p.id === "string" && p.id.trim() ? p.id.trim().slice(0, 64) : `p${idx + 1}`,
+        kind,
+        text: (p.text as string).trim(),
+        quote: (p.quote as string).trim(),
+        checklistId,
+        reason: typeof p.reason === "string" ? p.reason.trim() : "",
+        vagueTerms: Array.isArray(p.vagueTerms) ? p.vagueTerms.filter((t): t is string => typeof t === "string") : [],
+      };
+    });
+  return {
+    ok: true,
+    value: {
+      projectType: typeof obj.projectType === "string" && obj.projectType.trim() ? obj.projectType.trim() : category,
+      points: sanitizedPoints,
+    },
+  };
+}
+
+function validateCorrectionOutput(parsed: unknown): { corrections: Array<{ id: string; quote: string }> } | null {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.corrections)) return null;
+  const corrections = obj.corrections
+    .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object" && !Array.isArray(c)))
+    .filter((c) => typeof c.id === "string" && typeof c.quote === "string")
+    .map((c) => ({ id: c.id as string, quote: c.quote as string }));
+  return { corrections };
+}
+
+function validateReplyOutput(
+  parsed: unknown,
+  category: ProjectCategory,
+): { decisions: unknown[] } | null {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.decisions)) return null;
+  const allowedIds = new Set<string>(CHECKLIST_BY_CATEGORY[category]);
+  const allowedSub = new Set<string>(SUBFIELDS_BY_CATEGORY[category]);
+  const decisions = obj.decisions
+    .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === "object" && !Array.isArray(d)))
+    .filter(
+      (d) =>
+        typeof d.checklistId === "string" &&
+        allowedIds.has(d.checklistId) &&
+        typeof d.subField === "string" &&
+        allowedSub.has(d.subField) &&
+        typeof d.value === "string" &&
+        typeof d.quote === "string" &&
+        (d.state === "confirmed" || d.state === "not_required" || d.state === "unclear"),
+    )
+    .map((d) => ({
+      checklistId: d.checklistId,
+      subField: d.subField,
+      value: (d.value as string).trim(),
+      state: d.state,
+      quote: (d.quote as string).trim(),
+    }));
+  return { decisions };
+}
+
+function validateConflictOutput(
+  parsed: unknown,
+  category: ProjectCategory,
+): { suggestions: unknown[] } | null {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.suggestions)) return null;
+  const allowedIds = new Set<string>(CHECKLIST_BY_CATEGORY[category]);
+  const suggestions = obj.suggestions
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object" && !Array.isArray(s)))
+    .filter(
+      (s) =>
+        (s.type === "contradiction" || s.type === "tension") &&
+        typeof s.decisionA === "string" &&
+        allowedIds.has(s.decisionA) &&
+        typeof s.decisionB === "string" &&
+        allowedIds.has(s.decisionB) &&
+        typeof s.quoteA === "string" &&
+        typeof s.quoteB === "string" &&
+        typeof s.explanation === "string" &&
+        typeof s.clarificationQuestion === "string",
+    )
+    .map((s) => ({
+      type: s.type,
+      decisionA: s.decisionA,
+      decisionB: s.decisionB,
+      quoteA: (s.quoteA as string).trim(),
+      quoteB: (s.quoteB as string).trim(),
+      explanation: (s.explanation as string).trim(),
+      whyItMatters: typeof s.whyItMatters === "string" ? s.whyItMatters.trim() : "",
+      clarificationQuestion: (s.clarificationQuestion as string).trim(),
+    }));
+  return { suggestions };
+}
 
 type ProjectCategory = "website" | "mobile_app" | "ecommerce";
 
@@ -123,8 +258,12 @@ function parseCategory(raw: unknown): ProjectCategory | null {
   return null;
 }
 
-const API_KEY = process.env.final;
-const API_KEY_SOURCE = API_KEY ? "final" : "none";
+const API_KEY = process.env.GEMINI_API_KEY || process.env.final;
+const API_KEY_SOURCE = process.env.GEMINI_API_KEY
+  ? "GEMINI_API_KEY"
+  : process.env.final
+    ? "final"
+    : "none";
 
 const ai = new GoogleGenAI({
   apiKey: API_KEY,
@@ -356,6 +495,14 @@ function classifyGeminiError(
       retryAfterSeconds,
     };
   }
+  if (lower.includes("timeout:") || lower.includes("timed out") || lower.includes("aborterror")) {
+    return {
+      status: 504,
+      code: "TIMEOUT",
+      message: "Gemini request timed out. Please try again.",
+      retryable: true,
+    };
+  }
   if (lower.includes("api_key_invalid") || lower.includes("permission_denied") || lower.includes("403")) {
     return {
       status: 403,
@@ -372,7 +519,7 @@ function classifyGeminiError(
   };
 }
 
-async function createApp() {
+export async function createApp(options?: { attachVite?: boolean }) {
   // Initialize SQLite database schema on startup
   getDb();
 
@@ -636,7 +783,7 @@ async function createApp() {
     res.json({ unlimited: false, ...usage });
   });
 
-  // Track concurrent in-flight guest extractions to prevent parallel requests bypassing the 3-analysis cap.
+  // Track concurrent in-flight guest extractions to prevent parallel requests bypassing the 5-analysis cap.
   const inFlightGuestExtracts = new Map<string, number>();
 
   app.post("/api/gemini/extract", requireCallerAuth, async (req, res) => {
@@ -673,7 +820,7 @@ async function createApp() {
         res.setHeader("X-Guest-Limit", String(usage.limit));
         res.setHeader("X-Guest-Remaining", String(usage.remaining));
         res.status(403).json({
-          error: "You've used your 3 free analyses. Sign in to continue.",
+          error: "You've used your 5 free analyses. Sign in to continue.",
           code: "GUEST_LIMIT",
           retryable: false,
           guestUsage: usage,
@@ -693,21 +840,24 @@ async function createApp() {
         "</client_request>",
       ].join("\n");
 
-      const interaction = await ai.interactions.create({
-        model: MODEL,
-        system_instruction: EXTRACTION_INSTRUCTION_BY_CATEGORY[category],
-        input: prompt,
-        store: false,
-        generation_config: {
-          thinking_level: "minimal",
-          max_output_tokens: EXTRACT_MAX_OUTPUT_TOKENS,
-        },
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: buildExtractionSchema(category),
-        },
-      });
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: MODEL,
+          system_instruction: EXTRACTION_INSTRUCTION_BY_CATEGORY[category],
+          input: prompt,
+          store: false,
+          generation_config: {
+            thinking_level: "minimal",
+            max_output_tokens: EXTRACT_MAX_OUTPUT_TOKENS,
+          },
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: buildExtractionSchema(category),
+          },
+        }),
+        SERVER_GEMINI_TIMEOUT_MS,
+      );
 
       const raw = interaction.output_text;
       if (!raw || !raw.trim()) {
@@ -723,17 +873,21 @@ async function createApp() {
         return;
       }
 
-      // Count ONLY a successful new AI extraction (valid JSON containing points array).
-      const hasValidPoints =
-        Boolean(parsed && typeof parsed === "object" && Array.isArray((parsed as { points?: unknown }).points));
-      if (isGuestCaller && hasValidPoints) {
+      const validated = validateExtractionOutput(parsed, category);
+      if (!validated.ok) {
+        res.status(502).json({ error: validated.error, code: "BAD_JSON", retryable: true });
+        return;
+      }
+
+      // Count ONLY a successful, schema-validated new AI extraction.
+      if (isGuestCaller) {
         const updated = incrementGuestAnalysisUsage(ownerHash);
         res.setHeader("X-Guest-Used", String(updated.used));
         res.setHeader("X-Guest-Limit", String(updated.limit));
         res.setHeader("X-Guest-Remaining", String(updated.remaining));
       }
 
-      res.json(parsed);
+      res.json(validated.value);
     } catch (err) {
       const info = classifyGeminiError(err);
       res.status(info.status).json({
@@ -799,21 +953,24 @@ async function createApp() {
         "</source_text>",
       ].join("\n");
 
-      const interaction = await ai.interactions.create({
-        model: MODEL,
-        system_instruction: CORRECTION_SYSTEM_INSTRUCTION,
-        input: prompt,
-        store: false,
-        generation_config: {
-          thinking_level: "minimal",
-          max_output_tokens: CORRECTION_MAX_OUTPUT_TOKENS,
-        },
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: CORRECTION_SCHEMA,
-        },
-      });
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: MODEL,
+          system_instruction: CORRECTION_SYSTEM_INSTRUCTION,
+          input: prompt,
+          store: false,
+          generation_config: {
+            thinking_level: "minimal",
+            max_output_tokens: CORRECTION_MAX_OUTPUT_TOKENS,
+          },
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: CORRECTION_SCHEMA,
+          },
+        }),
+        SERVER_GEMINI_TIMEOUT_MS,
+      );
 
       const raw = interaction.output_text;
       if (!raw || !raw.trim()) {
@@ -829,7 +986,13 @@ async function createApp() {
         return;
       }
 
-      res.json(parsed);
+      const validated = validateCorrectionOutput(parsed);
+      if (!validated) {
+        res.status(502).json({ error: "Invalid schema in correction response.", code: "BAD_JSON", retryable: true });
+        return;
+      }
+
+      res.json(validated);
     } catch (err) {
       const info = classifyGeminiError(err);
       res.status(info.status).json({
@@ -875,21 +1038,24 @@ async function createApp() {
         "</client_reply>",
       ].join("\n");
 
-      const interaction = await ai.interactions.create({
-        model: MODEL,
-        system_instruction: REPLY_INSTRUCTION_BY_CATEGORY[category],
-        input: prompt,
-        store: false,
-        generation_config: {
-          thinking_level: "minimal",
-          max_output_tokens: REPLY_MAX_OUTPUT_TOKENS,
-        },
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: buildReplySchema(category),
-        },
-      });
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: MODEL,
+          system_instruction: REPLY_INSTRUCTION_BY_CATEGORY[category],
+          input: prompt,
+          store: false,
+          generation_config: {
+            thinking_level: "minimal",
+            max_output_tokens: REPLY_MAX_OUTPUT_TOKENS,
+          },
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: buildReplySchema(category),
+          },
+        }),
+        SERVER_GEMINI_TIMEOUT_MS,
+      );
 
       const raw = interaction.output_text;
       if (!raw || !raw.trim()) {
@@ -905,7 +1071,13 @@ async function createApp() {
         return;
       }
 
-      res.json(parsed);
+      const validated = validateReplyOutput(parsed, category);
+      if (!validated) {
+        res.status(502).json({ error: "Invalid schema in reply extraction response.", code: "BAD_JSON", retryable: true });
+        return;
+      }
+
+      res.json(validated);
     } catch (err) {
       const info = classifyGeminiError(err);
       res.status(info.status).json({
@@ -970,21 +1142,24 @@ async function createApp() {
           : []),
       ].join("\n");
 
-      const interaction = await ai.interactions.create({
-        model: MODEL,
-        system_instruction: CONFLICT_SYSTEM_INSTRUCTION,
-        input: prompt,
-        store: false,
-        generation_config: {
-          thinking_level: "minimal",
-          max_output_tokens: CONFLICT_MAX_OUTPUT_TOKENS,
-        },
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: buildConflictSchema(category),
-        },
-      });
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: MODEL,
+          system_instruction: CONFLICT_SYSTEM_INSTRUCTION,
+          input: prompt,
+          store: false,
+          generation_config: {
+            thinking_level: "minimal",
+            max_output_tokens: CONFLICT_MAX_OUTPUT_TOKENS,
+          },
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: buildConflictSchema(category),
+          },
+        }),
+        SERVER_GEMINI_TIMEOUT_MS,
+      );
 
       const raw = interaction.output_text;
       if (!raw || !raw.trim()) {
@@ -1000,7 +1175,13 @@ async function createApp() {
         return;
       }
 
-      res.json(parsed);
+      const validated = validateConflictOutput(parsed, category);
+      if (!validated) {
+        res.status(502).json({ error: "Invalid schema in conflict detection response.", code: "BAD_JSON", retryable: true });
+        return;
+      }
+
+      res.json(validated);
     } catch (err) {
       const info = classifyGeminiError(err);
       res.status(info.status).json({
@@ -1012,30 +1193,41 @@ async function createApp() {
     }
   });
 
-  if (process.env.NODE_ENV !== "production") {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, "dist");
-    if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
-      app.get("*", (req, res) => {
-        if (req.path.startsWith("/api/")) {
-          res.status(404).json({ error: "API route not found." });
-          return;
-        }
-        res.sendFile(path.join(distPath, "index.html"));
+  const attachVite = options?.attachVite ?? true;
+  if (attachVite) {
+    if (process.env.NODE_ENV !== "production") {
+      const { createServer: createViteServer } = await import("vite");
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: "spa",
       });
+      app.use(vite.middlewares);
+    } else {
+      const distPath = path.resolve(__dirname, "dist");
+      if (fs.existsSync(distPath)) {
+        app.use(express.static(distPath));
+        app.get("*", (req, res) => {
+          if (req.path.startsWith("/api/")) {
+            res.status(404).json({ error: "API route not found." });
+            return;
+          }
+          res.sendFile(path.join(distPath, "index.html"));
+        });
+      }
     }
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`BriefReady server listening on http://localhost:${PORT}`);
-  });
+  return app;
 }
 
-createApp();
+const isMainEntry =
+  typeof process.argv[1] === "string" &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainEntry) {
+  createApp({ attachVite: true }).then((app) => {
+    app.listen(PORT, "0.0.0.0", () => {
+      console.log(`BriefReady server listening on http://localhost:${PORT}`);
+    });
+  });
+}

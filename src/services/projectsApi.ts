@@ -102,6 +102,8 @@ export async function getAuthHeaders(): Promise<Record<string, string>> {
   throw err;
 }
 
+const API_TIMEOUT_MS = 15000;
+
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const authHeaders = await getAuthHeaders();
   const headers: Record<string, string> = {
@@ -110,10 +112,34 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...authHeaders,
   };
 
-  const res = await fetch(path, {
-    ...init,
-    headers,
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (
+      (err instanceof DOMException && err.name === "AbortError") ||
+      (typeof err === "object" && err && (err as { name?: string }).name === "AbortError")
+    ) {
+      throw new Error("Server request timed out. Please try again.");
+    }
+    const isOffline =
+      (typeof navigator !== "undefined" && navigator.onLine === false) ||
+      (err instanceof TypeError && /fetch|network/i.test(err.message));
+    throw new Error(
+      isOffline
+        ? "Network connection lost. Check your internet connection and retry."
+        : "Could not reach the server. Please retry.",
+    );
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
   const contentType = res.headers.get("content-type") || "";
   const data = contentType.includes("application/json") ? await res.json() : null;
   if (!res.ok) {

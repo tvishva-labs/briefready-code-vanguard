@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AlertCircle, Eye, EyeOff, Loader2, Lock, Mail, Sparkles, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext.tsx";
 
@@ -43,6 +43,7 @@ export function GuestLimitModal({ open, reason = "limit", onClose }: GuestLimitM
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState<"email" | "google" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const authInFlightRef = useRef(false);
 
   useEffect(() => {
     if (!open) {
@@ -65,7 +66,7 @@ export function GuestLimitModal({ open, reason = "limit", onClose }: GuestLimitM
   const headline =
     reason === "test_lab_live"
       ? "Sign in to run Test Lab live."
-      : "You've used your 3 free analyses. Sign in to continue.";
+      : "You've used your 5 free analyses. Sign in to continue.";
 
   const subtitle =
     reason === "test_lab_live"
@@ -73,7 +74,9 @@ export function GuestLimitModal({ open, reason = "limit", onClose }: GuestLimitM
       : "Your current request, results, and saved guest projects stay intact after you sign in.";
 
   const handleGoogle = async () => {
+    if (authInFlightRef.current) return;
     setError(null);
+    authInFlightRef.current = true;
     setBusy("google");
     try {
       await signInWithGoogle();
@@ -81,12 +84,14 @@ export function GuestLimitModal({ open, reason = "limit", onClose }: GuestLimitM
     } catch (err) {
       setError(err instanceof Error ? err.message : "Google sign-in failed.");
     } finally {
+      authInFlightRef.current = false;
       setBusy(null);
     }
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (authInFlightRef.current) return;
     setError(null);
     const cleanEmail = email.trim();
     if (!cleanEmail) {
@@ -97,6 +102,7 @@ export function GuestLimitModal({ open, reason = "limit", onClose }: GuestLimitM
       setError("Please enter your password.");
       return;
     }
+    authInFlightRef.current = true;
     setBusy("email");
     try {
       if (view === "signin") {
@@ -108,6 +114,7 @@ export function GuestLimitModal({ open, reason = "limit", onClose }: GuestLimitM
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed. Please try again.");
     } finally {
+      authInFlightRef.current = false;
       setBusy(null);
     }
   };

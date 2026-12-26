@@ -7,7 +7,7 @@ export type ProjectCategory = "website" | "mobile_app" | "ecommerce";
 
 export const VALID_CATEGORIES = new Set<ProjectCategory>(["website", "mobile_app", "ecommerce"]);
 export const CURRENT_SCHEMA_VERSION = 1;
-export const GUEST_ANALYSIS_LIMIT = 3;
+export const GUEST_ANALYSIS_LIMIT = 5;
 
 export const ALLOWED_HISTORY_EVENTS = new Set<string>([
   "requirement_confirmed",
@@ -135,6 +135,17 @@ export function getDb(): DatabaseSync {
 
   dbInstance = db;
   return db;
+}
+
+export function closeDb(): void {
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch {
+      // ignore close errors
+    }
+    dbInstance = null;
+  }
 }
 
 /**
@@ -308,25 +319,68 @@ function insertHistoryRows(
   events: HistoryEventInput[],
 ): void {
   if (events.length === 0) return;
+  const existsStmt = db.prepare(`
+    SELECT 1 FROM history
+    WHERE project_id = ?
+      AND event_type = ?
+      AND COALESCE(decision_id, '') = COALESCE(?, '')
+      AND COALESCE(old_value, '') = COALESCE(?, '')
+      AND COALESCE(new_value, '') = COALESCE(?, '')
+      AND COALESCE(source_quote, '') = COALESCE(?, '')
+      AND COALESCE(source_label, '') = COALESCE(?, '')
+      AND created_at = ?
+    LIMIT 1
+  `);
   const insertStmt = db.prepare(`
     INSERT INTO history (
       project_id, event_type, decision_id, old_value, new_value, source_quote, source_label, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
+  const seenInBatch = new Set<string>();
   for (const ev of events.slice(0, 100)) {
     const eventType = ALLOWED_HISTORY_EVENTS.has(ev.eventType) ? ev.eventType : "project_saved";
+    const decisionId = sanitizeOptionalText(ev.decisionId, 80);
+    const oldValue = sanitizeOptionalText(ev.oldValue, 500);
+    const newValue = sanitizeOptionalText(ev.newValue, 500);
+    const sourceQuote = sanitizeOptionalText(ev.sourceQuote, 500);
+    const sourceLabel = sanitizeOptionalText(ev.sourceLabel, 120);
     const createdAt =
       typeof ev.createdAt === "string" && !Number.isNaN(Date.parse(ev.createdAt))
         ? ev.createdAt
         : new Date().toISOString();
+
+    const sig = JSON.stringify([
+      eventType,
+      decisionId ?? "",
+      oldValue ?? "",
+      newValue ?? "",
+      sourceQuote ?? "",
+      sourceLabel ?? "",
+      createdAt,
+    ]);
+    if (seenInBatch.has(sig)) continue;
+    seenInBatch.add(sig);
+
+    const already = existsStmt.get(
+      projectId,
+      eventType,
+      decisionId,
+      oldValue,
+      newValue,
+      sourceQuote,
+      sourceLabel,
+      createdAt,
+    );
+    if (already) continue;
+
     insertStmt.run(
       projectId,
       eventType,
-      sanitizeOptionalText(ev.decisionId, 80),
-      sanitizeOptionalText(ev.oldValue, 500),
-      sanitizeOptionalText(ev.newValue, 500),
-      sanitizeOptionalText(ev.sourceQuote, 500),
-      sanitizeOptionalText(ev.sourceLabel, 120),
+      decisionId,
+      oldValue,
+      newValue,
+      sourceQuote,
+      sourceLabel,
       createdAt,
     );
   }
@@ -490,7 +544,14 @@ export function updateProjectForOwner(params: {
     );
 
     const events: HistoryEventInput[] = [];
-    if (params.category && params.category !== existing.category) {
+    const incoming = params.historyEvents ?? [];
+    const hasCategoryChangeEvent = incoming.some(
+      (ev) =>
+        ev.eventType === "category_changed" &&
+        ev.oldValue === existing.category &&
+        ev.newValue === params.category,
+    );
+    if (params.category && params.category !== existing.category && !hasCategoryChangeEvent) {
       events.push({
         eventType: "category_changed",
         oldValue: existing.category,
@@ -499,8 +560,8 @@ export function updateProjectForOwner(params: {
         createdAt: now,
       });
     }
-    if (params.historyEvents && params.historyEvents.length > 0) {
-      events.push(...params.historyEvents);
+    if (incoming.length > 0) {
+      events.push(...incoming);
     }
     insertHistoryRows(db, params.projectId, events);
 

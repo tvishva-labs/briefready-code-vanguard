@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -53,9 +53,11 @@ export function LoginPage() {
   const [busy, setBusy] = useState<"email" | "google" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const authInFlightRef = useRef(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (authInFlightRef.current) return;
     setError(null);
     setNotice(null);
 
@@ -70,6 +72,7 @@ export function LoginPage() {
       return;
     }
 
+    authInFlightRef.current = true;
     setBusy("email");
     try {
       if (view === "signin") {
@@ -83,19 +86,23 @@ export function LoginPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed. Please try again.");
     } finally {
+      authInFlightRef.current = false;
       setBusy(null);
     }
   };
 
   const handleGoogle = async () => {
+    if (authInFlightRef.current) return;
     setError(null);
     setNotice(null);
+    authInFlightRef.current = true;
     setBusy("google");
     try {
       await signInWithGoogle();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Google sign-in failed.");
     } finally {
+      authInFlightRef.current = false;
       setBusy(null);
     }
   };

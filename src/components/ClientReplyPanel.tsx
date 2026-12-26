@@ -8,7 +8,7 @@ interface ClientReplyPanelProps {
   latestChanges: WhatChangedRow[];
   isUpdating: boolean;
   errorMessage?: string;
-  onSubmitReply: (replyText: string) => void;
+  onSubmitReply: (replyText: string) => Promise<boolean>;
 }
 
 export function ClientReplyPanel({
@@ -19,12 +19,21 @@ export function ClientReplyPanel({
   onSubmitReply,
 }: ClientReplyPanelProps) {
   const [replyText, setReplyText] = useState("");
+  const [localSubmitting, setLocalSubmitting] = useState(false);
   const maxChars = 3000;
 
-  const handleSubmit = () => {
-    if (!replyText.trim() || isUpdating) return;
-    onSubmitReply(replyText);
-    setReplyText("");
+  const handleSubmit = async () => {
+    const clean = replyText.trim();
+    if (!clean || isUpdating || localSubmitting) return;
+    setLocalSubmitting(true);
+    try {
+      const ok = await onSubmitReply(clean);
+      if (ok) {
+        setReplyText("");
+      }
+    } finally {
+      setLocalSubmitting(false);
+    }
   };
 
   return (

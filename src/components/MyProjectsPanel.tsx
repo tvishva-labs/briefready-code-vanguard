@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   Download,
   FolderOpen,
+  Loader2,
   Pencil,
+  RefreshCw,
   Sparkles,
   Trash2,
   Upload,
@@ -65,12 +67,30 @@ export function MyProjectsPanel({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [loadingDemo, setLoadingDemo] = useState(false);
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [renamingBusyId, setRenamingBusyId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [failedImport, setFailedImport] = useState<{
+    payload: BackupFilePayload;
+    overwriteExisting: boolean;
+  } | null>(null);
   const [pendingImport, setPendingImport] = useState<{
     payload: BackupFilePayload;
     collisions: string[];
   } | null>(null);
 
+  const importInFlightRef = useRef(false);
+  const deleteInFlightRef = useRef(false);
+  const renameInFlightRef = useRef(false);
+  const exportInFlightRef = useRef(false);
+
   const handleExportBackup = async () => {
+    if (exportInFlightRef.current || projects.length === 0) return;
+    exportInFlightRef.current = true;
+    setExporting(true);
     setLocalError(null);
     setBusyMessage("Preparing backup…");
     try {
@@ -97,11 +117,18 @@ export function MyProjectsPanel({
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : "Backup export failed.");
       setBusyMessage(null);
+    } finally {
+      exportInFlightRef.current = false;
+      setExporting(false);
     }
   };
 
   const commitImport = async (payload: BackupFilePayload, overwriteExisting: boolean) => {
+    if (importInFlightRef.current) return;
+    importInFlightRef.current = true;
+    setImporting(true);
     setLocalError(null);
+    setFailedImport(null);
     setBusyMessage("Importing projects…");
     try {
       let importedCount = 0;
@@ -126,17 +153,25 @@ export function MyProjectsPanel({
         importedCount += 1;
       }
       setPendingImport(null);
+      setFailedImport(null);
       await onRefresh();
       setBusyMessage(`Imported ${importedCount} project(s).`);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : "Import failed.");
+      setLocalError(
+        `Not saved — ${err instanceof Error ? err.message : "Import failed. Existing projects were not removed."}`,
+      );
+      setFailedImport({ payload, overwriteExisting });
       setBusyMessage(null);
+    } finally {
+      importInFlightRef.current = false;
+      setImporting(false);
     }
   };
 
   const handleImportFile = async (file: File | null) => {
-    if (!file) return;
+    if (!file || importInFlightRef.current) return;
     setLocalError(null);
+    setFailedImport(null);
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
@@ -163,7 +198,9 @@ export function MyProjectsPanel({
 
   const handleRenameSubmit = async (id: string) => {
     const clean = renameDraft.trim();
-    if (!clean) return;
+    if (!clean || renameInFlightRef.current) return;
+    renameInFlightRef.current = true;
+    setRenamingBusyId(id);
     setLocalError(null);
     try {
       await updateSavedProject(id, { name: clean });
@@ -171,11 +208,17 @@ export function MyProjectsPanel({
       setRenameDraft("");
       await onRefresh();
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : "Rename failed.");
+      setLocalError(`Not saved — ${err instanceof Error ? err.message : "Rename failed."}`);
+    } finally {
+      renameInFlightRef.current = false;
+      setRenamingBusyId(null);
     }
   };
 
   const handleDeleteConfirm = async (id: string) => {
+    if (deleteInFlightRef.current) return;
+    deleteInFlightRef.current = true;
+    setDeletingId(id);
     setLocalError(null);
     try {
       await deleteSavedProject(id);
@@ -186,6 +229,29 @@ export function MyProjectsPanel({
       await onRefresh();
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : "Delete failed.");
+    } finally {
+      deleteInFlightRef.current = false;
+      setDeletingId(null);
+    }
+  };
+
+  const handleOpen = async (id: string) => {
+    if (openingId) return;
+    setOpeningId(id);
+    try {
+      await onOpenProject(id);
+    } finally {
+      setOpeningId(null);
+    }
+  };
+
+  const handleLoadDemo = async () => {
+    if (!onLoadDemoProject || loadingDemo) return;
+    setLoadingDemo(true);
+    try {
+      await onLoadDemoProject();
+    } finally {
+      setLoadingDemo(false);
     }
   };
 
@@ -207,31 +273,45 @@ export function MyProjectsPanel({
           {isGuest && onLoadDemoProject && (
             <button
               type="button"
-              onClick={() => void onLoadDemoProject()}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#00F5D4]/60 bg-[#00F5D4]/12 px-4 py-2 text-xs font-medium text-[#5EFCE0] hover:bg-[#00F5D4]/20 cursor-pointer"
+              onClick={() => void handleLoadDemo()}
+              disabled={loadingDemo}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#00F5D4]/60 bg-[#00F5D4]/12 px-4 py-2 text-xs font-medium text-[#5EFCE0] hover:bg-[#00F5D4]/20 disabled:opacity-50 cursor-pointer"
             >
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              Load demo project
+              {loadingDemo ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {loadingDemo ? "Loading…" : "Load demo project"}
             </button>
           )}
 
           <button
             type="button"
             onClick={() => void handleExportBackup()}
-            disabled={projects.length === 0}
+            disabled={projects.length === 0 || exporting}
             className="cta-ghost inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium disabled:opacity-40 cursor-pointer"
           >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            Export Backup
+            {exporting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {exporting ? "Exporting…" : "Export Backup"}
           </button>
 
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="cta-mint inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium cursor-pointer"
+            disabled={importing}
+            className="cta-mint inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium disabled:opacity-50 cursor-pointer"
           >
-            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-            Import Backup
+            {importing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {importing ? "Importing…" : "Import Backup"}
           </button>
           <input
             ref={fileInputRef}
@@ -258,8 +338,22 @@ export function MyProjectsPanel({
       </div>
 
       {(error || localError) && (
-        <div className="rounded-xl border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-4 py-3 text-xs text-[#FDA4AF]">
-          {localError || error}
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-4 py-3 text-xs text-[#FDA4AF]"
+        >
+          <span>{localError || error}</span>
+          {failedImport && (
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => void commitImport(failedImport.payload, failedImport.overwriteExisting)}
+              className="inline-flex items-center gap-1 rounded-full border border-[#F43F5E]/55 bg-[#F43F5E]/20 px-3 py-1 text-[11px] font-medium text-white hover:bg-[#F43F5E]/30 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+              Retry
+            </button>
+          )}
         </div>
       )}
 
@@ -275,15 +369,18 @@ export function MyProjectsPanel({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
+              disabled={importing}
               onClick={() => void commitImport(pendingImport.payload, true)}
-              className="cta-mint rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
+              className="cta-mint inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium disabled:opacity-50 cursor-pointer"
             >
-              Overwrite existing
+              {importing && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+              {importing ? "Overwriting…" : "Overwrite existing"}
             </button>
             <button
               type="button"
+              disabled={importing}
               onClick={() => setPendingImport(null)}
-              className="cta-ghost rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
+              className="cta-ghost rounded-full px-4 py-1.5 text-xs font-medium disabled:opacity-50 cursor-pointer"
             >
               Cancel import
             </button>
@@ -317,15 +414,18 @@ export function MyProjectsPanel({
                       />
                       <button
                         type="button"
+                        disabled={renamingBusyId === p.id}
                         onClick={() => void handleRenameSubmit(p.id)}
-                        className="cta-mint rounded-full px-3 py-1 text-xs cursor-pointer"
+                        className="cta-mint inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs disabled:opacity-50 cursor-pointer"
                       >
-                        Save
+                        {renamingBusyId === p.id && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                        {renamingBusyId === p.id ? "Saving…" : "Save"}
                       </button>
                       <button
                         type="button"
+                        disabled={renamingBusyId === p.id}
                         onClick={() => setRenamingId(null)}
-                        className="text-xs text-[#94A8CE] hover:text-white cursor-pointer"
+                        className="text-xs text-[#94A8CE] hover:text-white disabled:opacity-50 cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -353,18 +453,21 @@ export function MyProjectsPanel({
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => void onOpenProject(p.id)}
-                    className="cta-mint rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
+                    disabled={openingId !== null}
+                    onClick={() => void handleOpen(p.id)}
+                    className="cta-mint inline-flex items-center gap-1 rounded-full px-4 py-1.5 text-xs font-medium disabled:opacity-50 cursor-pointer"
                   >
-                    Open
+                    {openingId === p.id && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                    {openingId === p.id ? "Opening…" : "Open"}
                   </button>
                   <button
                     type="button"
+                    disabled={renamingBusyId !== null}
                     onClick={() => {
                       setRenamingId(p.id);
                       setRenameDraft(p.name);
                     }}
-                    className="cta-ghost inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs cursor-pointer"
+                    className="cta-ghost inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs disabled:opacity-50 cursor-pointer"
                   >
                     <Pencil className="h-3 w-3" aria-hidden="true" />
                     Rename
@@ -373,15 +476,18 @@ export function MyProjectsPanel({
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"
+                        disabled={deletingId === p.id}
                         onClick={() => void handleDeleteConfirm(p.id)}
-                        className="rounded-full bg-[#F43F5E]/25 border border-[#F43F5E]/50 px-3 py-1.5 text-xs font-medium text-[#FDA4AF] cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-full bg-[#F43F5E]/25 border border-[#F43F5E]/50 px-3 py-1.5 text-xs font-medium text-[#FDA4AF] disabled:opacity-50 cursor-pointer"
                       >
-                        Confirm delete
+                        {deletingId === p.id && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                        {deletingId === p.id ? "Deleting…" : "Confirm delete"}
                       </button>
                       <button
                         type="button"
+                        disabled={deletingId === p.id}
                         onClick={() => setConfirmDeleteId(null)}
-                        className="text-xs text-[#94A8CE] hover:text-white cursor-pointer"
+                        className="text-xs text-[#94A8CE] hover:text-white disabled:opacity-50 cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -389,8 +495,9 @@ export function MyProjectsPanel({
                   ) : (
                     <button
                       type="button"
+                      disabled={deletingId !== null}
                       onClick={() => setConfirmDeleteId(p.id)}
-                      className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-[#94A8CE] hover:border-[#F43F5E]/50 hover:text-[#FDA4AF] cursor-pointer"
+                      className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-[#94A8CE] hover:border-[#F43F5E]/50 hover:text-[#FDA4AF] disabled:opacity-50 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5 inline -mt-0.5 mr-1" aria-hidden="true" />
                       Delete
