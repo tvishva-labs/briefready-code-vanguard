@@ -9,6 +9,14 @@ export const VALID_CATEGORIES = new Set<ProjectCategory>(["website", "mobile_app
 export const CURRENT_SCHEMA_VERSION = 1;
 export const GUEST_ANALYSIS_LIMIT = 5;
 
+export const GUEST_ROUTE_LIMITS = {
+  "correct-quotes": 15,
+  "extract-reply": 20,
+  "detect-conflicts": 10,
+} as const;
+
+export type GuestLimitedRoute = keyof typeof GUEST_ROUTE_LIMITS;
+
 export const ALLOWED_HISTORY_EVENTS = new Set<string>([
   "requirement_confirmed",
   "requirement_edited",
@@ -116,6 +124,14 @@ export function getDb(): DatabaseSync {
       owner TEXT PRIMARY KEY,
       used_count INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS guest_route_usage (
+      owner TEXT NOT NULL,
+      route TEXT NOT NULL,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (owner, route)
     );
   `);
 
@@ -624,6 +640,45 @@ export function incrementGuestAnalysisUsage(guestOwner: string): GuestUsageRow {
       used,
       limit: GUEST_ANALYSIS_LIMIT,
       remaining: Math.max(0, GUEST_ANALYSIS_LIMIT - used),
+    };
+  });
+}
+
+export function getGuestRouteUsage(guestOwner: string, route: GuestLimitedRoute): GuestUsageRow {
+  const db = getDb();
+  const limit = GUEST_ROUTE_LIMITS[route];
+  const row = db
+    .prepare("SELECT used_count FROM guest_route_usage WHERE owner = ? AND route = ?")
+    .get(guestOwner, route) as { used_count: number } | undefined;
+  const used = Math.max(0, Number(row?.used_count ?? 0));
+  return {
+    used,
+    limit,
+    remaining: Math.max(0, limit - used),
+  };
+}
+
+export function incrementGuestRouteUsage(guestOwner: string, route: GuestLimitedRoute): GuestUsageRow {
+  const db = getDb();
+  const limit = GUEST_ROUTE_LIMITS[route];
+  const now = new Date().toISOString();
+  return runInTransaction(db, () => {
+    db.prepare(`
+      INSERT INTO guest_route_usage (owner, route, used_count, updated_at)
+      VALUES (?, ?, 1, ?)
+      ON CONFLICT(owner, route) DO UPDATE SET
+        used_count = used_count + 1,
+        updated_at = excluded.updated_at
+    `).run(guestOwner, route, now);
+
+    const row = db
+      .prepare("SELECT used_count FROM guest_route_usage WHERE owner = ? AND route = ?")
+      .get(guestOwner, route) as { used_count: number } | undefined;
+    const used = Math.max(0, Number(row?.used_count ?? 0));
+    return {
+      used,
+      limit,
+      remaining: Math.max(0, limit - used),
     };
   });
 }

@@ -212,11 +212,15 @@ export function detectDeterministicIssues(
 
   // ---------------- WEBSITE RULES ----------------
   if (category === "website") {
-    // 1. One-page website vs multiple/separate pages
-    const onePageQ = findSnippetQuote(sources, /\bone[\s-]?page(?:\s+website|\s+site)?\b/i, "pages");
+    // 1. One-page / single-page website vs multiple/separate/different pages
+    const onePageQ = findSnippetQuote(
+      sources,
+      /\b(?:(?:one|single|1)[\s-]?page(?:r)?(?:\s+website|\s+site|\s+layout|\s+only)?|(?:just|only)\s+(?:one|a\s+single|1)\s+page(?:\s+website|\s+site)?)\b/i,
+      "pages",
+    );
     const multiPageQ = findSnippetQuote(
       sources,
-      /\bseparate\s+(?:[a-z,\s]{0,40}\s+)?pages?\b|\bmultiple\s+pages?\b/i,
+      /\b(?:separate|different|multiple|individual|dedicated|several|distinct)\s+(?:[a-z,\s]{0,40}\s+)?pages?\b|\bmulti[\s-]?page(?:\s+website|\s+site)?\b|\b(?:home|about|menu|contact|shop|blog|careers|gallery|services|pricing|faq|portfolio)\s+page\s*(?:,|and|&)\s*(?:[a-z,\s]{0,25}\s*)?(?:home|about|menu|contact|shop|blog|careers|gallery|services|pricing|faq|portfolio)\s+page\b|\bown\s+pages?\b/i,
       "pages",
     );
     const { names: pageNames } = collectPageNames(points);
@@ -291,18 +295,26 @@ export function detectDeterministicIssues(
       );
     }
 
-    // 3. No login vs mandatory member-only access
+    // 3. No login vs mandatory member-only / user account & password access
+    // Compatible case: "No login for visitors, only an admin login" MUST NOT be flagged.
     const noLoginQ = findSnippetQuote(
       sources,
-      /\b(?:no\s+(?:user\s+)?logins?|without\s+(?:user\s+)?(?:login|accounts?)|no\s+accounts?\s+needed)\b/i,
+      /\b(?:no\s+(?:user\s+|customer\s+)?(?:logins?|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?|(?:don'?t|do\s+not)\s+need\s+(?:any\s+)?(?:user\s+)?(?:logins?|accounts?|sign[\s-]?in)|without\s+(?:any\s+)?(?:user\s+)?(?:logins?|accounts?|sign[\s-]?in|authentication))\b/i,
       "pages",
     );
+    const visitorOnlyNoLoginAdminOnly =
+      /\bno\s+(?:login|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?\s+for\s+(?:visitors?|guests?|public|browsers?|readers?)\b/i.test(
+        combined,
+      ) &&
+      /\bonly\s+(?:an?\s+)?(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in|panel|portal)\b/i.test(
+        combined,
+      );
     const memberOnlyQ = findSnippetQuote(
       sources,
-      /\b(?:members?[\s-]only(?:\s+access|\s+area|\s+pages?)?|require\s+(?:users?\s+to\s+)?log\s?in|mandatory\s+login)\b/i,
+      /\b(?:members?[\s-]only(?:\s+access|\s+area|\s+pages?)?|require\s+(?:users?\s+to\s+)?log\s?in|mandatory\s+login|(?:each|every|all)\s+(?:user|customer|member|visitor|client)s?\s+(?:should|must|will|needs?\s+to|can)\s+(?:have\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|own\s+account\s+and\s+password|(?:user|customer|member)\s+accounts?\s+(?:with|and)\s+(?:passwords?|logins?|sign[\s-]?in)|create\s+(?:an?\s+)?accounts?\s+(?:and|to)\s+log\s?in|sign\s?up\s+and\s+log\s?in|accounts?\s+with\s+passwords?)\b/i,
       "pages",
     );
-    if (noLoginQ && memberOnlyQ) {
+    if (noLoginQ && memberOnlyQ && !visitorOnlyNoLoginAdminOnly) {
       detected.push(
         mergeIssueStatus(
           makeIssue({
@@ -312,13 +324,13 @@ export function detectDeterministicIssues(
             relationType: "conflicts_with",
             involvedDecisionIds: ["pages"],
             evidenceQuotes: [noLoginQ, memberOnlyQ],
-            plainLanguageExplanation: "The request excludes user login while also requiring member-only access.",
-            whyItMatters: "Member-only access requires authentication, password reset, and protected session handling.",
-            clarificationQuestion: "Should all pages be public with no login, or do you need user accounts for member-only access?",
+            plainLanguageExplanation: "The request excludes user login while also requiring member-only access or individual user accounts.",
+            whyItMatters: "User accounts require authentication, password reset, and protected session handling.",
+            clarificationQuestion: "Should the site have no user login at all, or do you need individual accounts with passwords?",
             labelA: "No login (all public)",
-            labelB: "Member-only login required",
+            labelB: "User accounts / login required",
             valueA: "Public site without user login",
-            valueB: "Member-only access with login",
+            valueB: "Individual user accounts with login",
             targetChecklistId: "pages",
             targetSubField: "pages",
           }),
@@ -327,15 +339,15 @@ export function detectDeterministicIssues(
       );
     }
 
-    // 4. Online payment "not required" vs request to pay online
+    // 4. Online payment "not required / not needed" vs request to pay online or via UPI/card/gateway
     const webNoPayQ = findSnippetQuote(
       sources,
-      /\b(?:online\s+payments?\s+(?:are\s+|is\s+)?not\s+required|no\s+online\s+payments?|don'?t\s+need\s+online\s+payments?|without\s+online\s+payments?)\b/i,
+      /\b(?:no\s+online\s+payments?(?:\s+(?:needed|required))?(?!\s+(?:fee|fees|charge|charges|gateway\s+fee))|online\s+payments?\s+(?:are\s+|is\s+)?not\s+(?:required|needed)|(?:don'?t|do\s+not)\s+need\s+(?:any\s+)?online\s+payments?|without\s+(?:any\s+)?online\s+payments?|no\s+payments?\s+(?:on\s+the\s+site|online)(?:\s+(?:needed|required))?)\b/i,
       "order_fulfilment_payment",
     );
     const webPayOnlineReqQ = findSnippetQuote(
       sources,
-      /\b(?:must\s+pay\s+online|customers?\s+(?:can|should|will|must)\s+pay\s+online|pay\s+online(?:\s+(?:via|with|using)\s+(?:upi|cards?|razorpay|stripe|paypal))?|accept\s+online\s+payments?)\b/i,
+      /\b(?:(?:customers?|users?|buyers?|visitors?)\s+(?:should|must|can|will|need\s+to)\s+(?:be\s+able\s+to\s+)?pay\s+(?:online|(?:by|via|with|using)\s+(?:upi|gpay|google\s+pay|phonepe|paytm|cards?|credit\s+cards?|debit\s+cards?|net\s?banking|razorpay|stripe|paypal))|must\s+pay\s+online|pay\s+(?:online\s+)?(?:by|via|with|using)\s+(?:upi|gpay|google\s+pay|phonepe|paytm|cards?|credit\s+cards?|debit\s+cards?|net\s?banking|razorpay|stripe|paypal)|accept\s+(?:online\s+payments?|upi|cards?|razorpay|stripe|paypal)|pay\s+online)\b/i,
       "order_fulfilment_payment",
     );
     if (
@@ -466,9 +478,36 @@ export function detectDeterministicIssues(
 
   // ---------------- MOBILE APP RULES ----------------
   if (category === "mobile_app") {
-    const androidOnlyQ = findSnippetQuote(sources, /\bandroid[\s-]only\b/i, "target_platforms");
-    const iosOnlyQ = findSnippetQuote(sources, /\bios[\s-]only\b/i, "target_platforms");
-    if (androidOnlyQ && iosOnlyQ) {
+    const androidOnlyQ = findSnippetQuote(
+      sources,
+      /\b(?:android[\s-]only|only\s+(?:on|for)\s+android|exclusively\s+(?:on|for)\s+android|just\s+(?:on|for)\s+android)\b/i,
+      "target_platforms",
+    );
+    const iosConflictQ = findSnippetQuote(
+      sources,
+      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone|ipad)|(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?(?:ios|iphone|ipad)|(?:works?|runs?)\s+on\s+(?:ios|iphone|ipad)|support\s+(?:for\s+)?(?:ios|iphone|ipad)|on\s+(?:an?\s+)?(?:ios|iphone|ipad)\s+(?:too|as\s+well))\b/i,
+      "target_platforms",
+    );
+    const iosOnlyQ = findSnippetQuote(
+      sources,
+      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone)|exclusively\s+(?:on|for)\s+(?:ios|iphone))\b/i,
+      "target_platforms",
+    );
+    const androidConflictQ = findSnippetQuote(
+      sources,
+      /\b(?:(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?android|(?:works?|runs?)\s+on\s+android|support\s+(?:for\s+)?android|on\s+android\s+(?:too|as\s+well))\b/i,
+      "target_platforms",
+    );
+    const isDeferredIosPhase =
+      /\b(?:iphone|ios)\s+(?:later|in\s+phase\s*2|phase\s*2|afterwards|next\s+phase|down\s+the\s+road|eventually)\b/i.test(
+        combined,
+      ) && !/\bios[\s-]only\b/i.test(combined);
+    const isDeferredAndroidPhase =
+      /\bandroid\s+(?:later|in\s+phase\s*2|phase\s*2|afterwards|next\s+phase|down\s+the\s+road|eventually)\b/i.test(
+        combined,
+      ) && !/\bandroid[\s-]only\b/i.test(combined);
+
+    if (androidOnlyQ && iosConflictQ && !isDeferredIosPhase) {
       detected.push(
         mergeIssueStatus(
           makeIssue({
@@ -477,14 +516,37 @@ export function detectDeterministicIssues(
             severity: "blocking",
             relationType: "conflicts_with",
             involvedDecisionIds: ["target_platforms"],
-            evidenceQuotes: [androidOnlyQ, iosOnlyQ],
-            plainLanguageExplanation: "The request states both 'Android-only' and 'iOS-only' as exclusive requirements.",
+            evidenceQuotes: [androidOnlyQ, iosConflictQ],
+            plainLanguageExplanation: "The request states Android-only while also asking for iOS/iPhone support.",
             whyItMatters: "Target platforms determine the tech stack, store accounts, QA effort, and budget.",
             clarificationQuestion: "Should the app launch on Android only, iOS only, or both platforms?",
             labelA: "Android only",
-            labelB: "iOS only",
+            labelB: "Both Android and iOS",
             valueA: "Android only",
-            valueB: "iOS only",
+            valueB: "Android and iOS",
+            targetChecklistId: "target_platforms",
+            targetSubField: "target_platforms",
+          }),
+          existingById,
+        ),
+      );
+    } else if (iosOnlyQ && androidConflictQ && !isDeferredAndroidPhase) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: "det-mob-ios-only-vs-android",
+            type: "contradiction",
+            severity: "blocking",
+            relationType: "conflicts_with",
+            involvedDecisionIds: ["target_platforms"],
+            evidenceQuotes: [iosOnlyQ, androidConflictQ],
+            plainLanguageExplanation: "The request states iOS/iPhone-only while also asking for Android support.",
+            whyItMatters: "Target platforms determine the tech stack, store accounts, QA effort, and budget.",
+            clarificationQuestion: "Should the app launch on iOS only, Android only, or both platforms?",
+            labelA: "iOS only",
+            labelB: "Both iOS and Android",
+            valueA: "iOS only",
+            valueB: "Android and iOS",
             targetChecklistId: "target_platforms",
             targetSubField: "target_platforms",
           }),
@@ -520,9 +582,24 @@ export function detectDeterministicIssues(
       );
     }
 
-    const noAccountsQ = findSnippetQuote(sources, /\bno\s+(?:user\s+)?accounts?\b|\bno\s+login\b|\bwithout\s+accounts?\b/i, "user_accounts");
-    const needsAccountsQ = findSnippetQuote(sources, /\b(?:create\s+accounts?|sign\s?up\s+and\s+log\s?in|user\s+profiles?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync)\b/i, "user_accounts");
-    if (noAccountsQ && needsAccountsQ) {
+    const noAccountsQ = findSnippetQuote(
+      sources,
+      /\b(?:no\s+(?:user\s+|customer\s+)?(?:accounts?|logins?|sign[\s-]?in)(?:\s+(?:needed|required))?|(?:don'?t|do\s+not)\s+need\s+(?:any\s+)?(?:user\s+)?(?:accounts?|logins?|sign[\s-]?in)|without\s+(?:any\s+)?(?:user\s+)?(?:accounts?|logins?|sign[\s-]?in))\b/i,
+      "user_accounts",
+    );
+    const mobVisitorNoLoginAdminOnly =
+      /\bno\s+(?:login|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?\s+for\s+(?:visitors?|guests?|public|customers?)\b/i.test(
+        combined,
+      ) &&
+      /\bonly\s+(?:an?\s+)?(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in)\b/i.test(
+        combined,
+      );
+    const needsAccountsQ = findSnippetQuote(
+      sources,
+      /\b(?:create\s+(?:an?\s+)?accounts?|sign\s?up\s+and\s+log\s?in|user\s+profiles?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync|(?:each|every|all)\s+(?:user|customer|member)s?\s+(?:should|must|will|needs?\s+to|can)\s+(?:have\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|own\s+account\s+and\s+password|accounts?\s+with\s+passwords?)\b/i,
+      "user_accounts",
+    );
+    if (noAccountsQ && needsAccountsQ && !mobVisitorNoLoginAdminOnly) {
       detected.push(
         mergeIssueStatus(
           makeIssue({
@@ -639,8 +716,16 @@ export function detectDeterministicIssues(
 
   // ---------------- E-COMMERCE RULES ----------------
   if (category === "ecommerce") {
-    const noOnlinePayQ = findSnippetQuote(sources, /\b(?:online\s+payments?\s+(?:are\s+|is\s+)?not\s+required|don'?t\s+need\s+online\s+payments?|no\s+online\s+payments?|cod\s+only|cash\s+on\s+delivery\s+only)\b/i, "payment_methods");
-    const onlineCheckoutQ = findSnippetQuote(sources, /\bmandatory\s+online\s+checkout\b|\bpay\s+(?:using|with|via|online)\s+(?:upi|cards?|razorpay|stripe|paypal)\b|\bonline\s+payment\s+checkout\b/i, "payment_methods");
+    const noOnlinePayQ = findSnippetQuote(
+      sources,
+      /\b(?:online\s+payments?\s+(?:are\s+|is\s+)?not\s+(?:required|needed)|(?:don'?t|do\s+not)\s+need\s+(?:any\s+)?online\s+payments?|no\s+online\s+payments?(?:\s+(?:needed|required))?(?!\s+(?:fee|fees|charge|charges))|without\s+(?:any\s+)?online\s+payments?|no\s+payments?\s+(?:on\s+the\s+site|online)(?:\s+(?:needed|required))?|cod\s+only|cash\s+on\s+delivery\s+only)\b/i,
+      "payment_methods",
+    );
+    const onlineCheckoutQ = findSnippetQuote(
+      sources,
+      /\b(?:mandatory\s+online\s+checkout|(?:customers?|users?|buyers?|visitors?)\s+(?:should|must|can|will|need\s+to)\s+(?:be\s+able\s+to\s+)?pay\s+(?:online|(?:by|via|with|using)\s+(?:upi|gpay|google\s+pay|phonepe|paytm|cards?|credit\s+cards?|debit\s+cards?|net\s?banking|razorpay|stripe|paypal))|pay\s+(?:online\s+)?(?:by|via|with|using)\s+(?:upi|gpay|google\s+pay|phonepe|paytm|cards?|credit\s+cards?|debit\s+cards?|net\s?banking|razorpay|stripe|paypal)|accept\s+(?:online\s+payments?|upi|cards?|razorpay|stripe|paypal)|online\s+payment\s+checkout)\b/i,
+      "payment_methods",
+    );
     if (noOnlinePayQ && onlineCheckoutQ) {
       detected.push(
         mergeIssueStatus(

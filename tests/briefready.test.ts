@@ -11,11 +11,13 @@ import {
   detectDeterministicIssues,
   verifyAiConflictSuggestions,
 } from "../src/services/conflicts.ts";
+import { runFallbackAnalysis } from "../src/services/fallback.ts";
 import {
   extractPointsWithGemini,
   GeminiServiceError,
 } from "../src/services/gemini.ts";
 import {
+  applyReplyExtraction,
   resolveProjectIssue,
   runAnalysis,
   runAnalysisFromSavedExtraction,
@@ -52,8 +54,10 @@ after(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-async function startTempServer(): Promise<{ server: http.Server; baseUrl: string }> {
-  const app = await serverModule.createApp({ attachVite: false });
+async function startTempServer(
+  options?: Parameters<typeof serverModule.createApp>[0],
+): Promise<{ server: http.Server; baseUrl: string }> {
+  const app = await serverModule.createApp({ attachVite: false, ...options });
   return await new Promise((resolve) => {
     const server = app.listen(0, "127.0.0.1", () => {
       const addr = server.address();
@@ -583,5 +587,344 @@ describe("6. Export / Import backup validation", () => {
       }).ok,
       false,
     );
+  });
+});
+
+describe("7. Conflicts in fallback mode & client replies", () => {
+  it("detects contradictions in fallback mode, flags decisions & brief, and blocks 'Ready to start'", () => {
+    const fb = runFallbackAnalysis(
+      "I want a single page site with different pages for menu and contact. No login needed, but each user should have their own account and password.",
+      "Simulated failure",
+      [],
+      performance.now(),
+      "website",
+    );
+
+    assert.equal(fb.fallbackMode, true);
+    assert.ok(fb.issues && fb.issues.length >= 2, "Expected fallback mode to return deterministic issues");
+    const blocking = fb.issues.filter(
+      (i) => i.status === "open" && i.type === "contradiction" && i.severity === "blocking",
+    );
+    assert.ok(blocking.length >= 2);
+    assert.notEqual(fb.readiness.verdict, "Ready to start");
+    assert.equal(fb.decisions.find((d) => d.checklistId === "pages")?.state, "unclear");
+    assert.equal(fb.decisions.find((d) => d.checklistId === "pages")?.summary, "Conflict — needs clarification");
+    assert.ok(fb.briefText.includes("Conflict — needs clarification"));
+    assert.ok(fb.steps.some((s) => s.tool === "detectConflicts"));
+  });
+
+  it("supports client replies on fallback-created projects and detects reply-introduced conflicts", () => {
+    const fb = runFallbackAnalysis(
+      "Need a bakery website. No online payments needed.",
+      "Simulated failure",
+      [],
+      performance.now(),
+      "website",
+    );
+
+    const updated = applyReplyExtraction(
+      fb,
+      "Budget is around 15,000 rupees and customers should pay by UPI on the site.",
+      {
+        decisions: [
+          {
+            checklistId: "budget",
+            subField: "budget",
+            value: "Around 15,000 rupees",
+            state: "confirmed",
+            quote: "around 15,000 rupees",
+          },
+          {
+            checklistId: "order_fulfilment_payment",
+            subField: "online_payment",
+            value: "UPI on the site",
+            state: "confirmed",
+            quote: "pay by UPI on the site",
+          },
+        ],
+      },
+      5,
+    );
+
+    assert.equal(updated.replies.length, 1);
+    assert.equal(updated.decisions.find((d) => d.checklistId === "budget")?.state, "confirmed");
+    const payConflict = (updated.issues ?? []).find(
+      (i) => i.id === "det-web-nopay-vs-payonline" && i.status === "open",
+    );
+    assert.ok(payConflict, "Expected reply to trigger online-payment contradiction against fallback request");
+    assert.equal(payConflict.evidenceQuotes.length, 2);
+    assert.notEqual(
+      updated.decisions.find((d) => d.checklistId === "order_fulfilment_payment")?.state,
+      "confirmed",
+    );
+  });
+});
+
+describe("8. Broader conflict rules & compatible negative cases", () => {
+  it("flags all required contradiction pairs and common rewordings with exact quotes and questions", () => {
+    const cases: Array<{ cat: ProjectCategory; id: string; text: string }> = [
+      {
+        cat: "website",
+        id: "det-web-onepage-vs-multipage",
+        text: "I want a single page site, with different pages for menu and contact.",
+      },
+      {
+        cat: "website",
+        id: "det-web-onepage-vs-multipage",
+        text: "Just one page website, plus dedicated pages for pricing and gallery.",
+      },
+      {
+        cat: "website",
+        id: "det-web-nologin-vs-memberonly",
+        text: "No login needed. Also, each user should have their own account and password.",
+      },
+      {
+        cat: "website",
+        id: "det-web-nologin-vs-memberonly",
+        text: "Without authentication, though every customer must create an account and log in.",
+      },
+      {
+        cat: "mobile_app",
+        id: "det-mob-android-only-vs-ios-only",
+        text: "Build an Android only app. It should also work on iPhone.",
+      },
+      {
+        cat: "mobile_app",
+        id: "det-mob-android-only-vs-ios-only",
+        text: "Only for Android, and needs to run on iOS as well.",
+      },
+      {
+        cat: "website",
+        id: "det-web-nopay-vs-payonline",
+        text: "No online payments needed. Customers should pay by UPI on the site.",
+      },
+      {
+        cat: "website",
+        id: "det-web-nopay-vs-payonline",
+        text: "Don't need online payment, buyers can pay using cards or Razorpay.",
+      },
+      {
+        cat: "ecommerce",
+        id: "det-ecom-nopay-vs-checkout",
+        text: "No online payments needed. Customers should pay by UPI on the site.",
+      },
+    ];
+
+    for (const c of cases) {
+      const issues = detectDeterministicIssues(
+        c.cat,
+        [{ sourceId: "request", sourceLabel: "Client request", text: c.text }],
+        [],
+        {},
+      );
+      const found = issues.find((i) => i.id === c.id && i.type === "contradiction");
+      assert.ok(found, `Expected contradiction ${c.id} for: "${c.text}"`);
+      assert.equal(found.evidenceQuotes.length, 2, `Expected 2 verbatim quotes for: "${c.text}"`);
+      assert.ok(found.clarificationQuestion.length > 5);
+      for (const eq of found.evidenceQuotes) {
+        assert.ok(verifyQuoteSpan(eq.quote, c.text), `Quote must be verbatim: "${eq.quote}"`);
+      }
+    }
+  });
+
+  it("does NOT falsely flag compatible negative cases", () => {
+    const negatives: Array<{ cat: ProjectCategory; text: string }> = [
+      {
+        cat: "website",
+        text: "No login for visitors, only an admin login to update the menu.",
+      },
+      {
+        cat: "mobile_app",
+        text: "Android first, iPhone later after launch.",
+      },
+      {
+        cat: "mobile_app",
+        text: "Build an Android only MVP, iPhone later in phase 2.",
+      },
+      {
+        cat: "website",
+        text: "A single page website with menu and contact sections.",
+      },
+      {
+        cat: "website",
+        text: "No online payments needed. Customers pay cash at pickup.",
+      },
+    ];
+
+    for (const neg of negatives) {
+      const issues = detectDeterministicIssues(
+        neg.cat,
+        [{ sourceId: "request", sourceLabel: "Client request", text: neg.text }],
+        [],
+        {},
+      );
+      const contradictions = issues.filter((i) => i.type === "contradiction");
+      assert.deepEqual(contradictions, [], `Unexpected contradiction for compatible text: "${neg.text}"`);
+    }
+  });
+});
+
+describe("9. Server Gemini quota protection (separate guest route caps + per-IP rate limit)", () => {
+  it("enforces separate guest caps on secondary routes without consuming the 5 free analyses", async () => {
+    const guestKey = "dddddddddddddddddddddddddddddddd";
+    const stubGemini: NonNullable<Parameters<typeof serverModule.createApp>[0]>["geminiCreate"] = async (args) => {
+      if (args.input.includes("<failed_points>")) {
+        return { output_text: JSON.stringify({ corrections: [{ id: "p1", quote: "bakery" }] }) };
+      }
+      if (args.input.includes("<client_reply>")) {
+        return { output_text: JSON.stringify({ decisions: [] }) };
+      }
+      if (args.input.includes("Valid decision IDs:")) {
+        return { output_text: JSON.stringify({ suggestions: [] }) };
+      }
+      return { output_text: JSON.stringify({ projectType: "Website", points: [] }) };
+    };
+
+    const srv = await startTempServer({
+      geminiCreate: stubGemini,
+      ipLimitPerMin: 200,
+      ipLimitPerHour: 200,
+      trustProxy: 1,
+    });
+
+    try {
+      const owner = dbModule.formatGuestOwner(guestKey);
+
+      // Fill secondary route caps directly in SQLite, leaving /extract at 0 used
+      for (let i = 0; i < dbModule.GUEST_ROUTE_LIMITS["correct-quotes"]; i++) {
+        dbModule.incrementGuestRouteUsage(owner, "correct-quotes");
+      }
+      for (let i = 0; i < dbModule.GUEST_ROUTE_LIMITS["extract-reply"]; i++) {
+        dbModule.incrementGuestRouteUsage(owner, "extract-reply");
+      }
+      for (let i = 0; i < dbModule.GUEST_ROUTE_LIMITS["detect-conflicts"]; i++) {
+        dbModule.incrementGuestRouteUsage(owner, "detect-conflicts");
+      }
+
+      const corrRes = await fetch(`${srv.baseUrl}/api/gemini/correct-quotes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": guestKey },
+        body: JSON.stringify({
+          sourceText: "Need a bakery website.",
+          failedPoints: [{ id: "p1", text: "Bakery", quote: "bakry" }],
+        }),
+      });
+      assert.equal(corrRes.status, 429);
+
+      const replyRes = await fetch(`${srv.baseUrl}/api/gemini/extract-reply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": guestKey },
+        body: JSON.stringify({ replyText: "Budget is 15000", category: "website" }),
+      });
+      assert.equal(replyRes.status, 429);
+
+      const confRes = await fetch(`${srv.baseUrl}/api/gemini/detect-conflicts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": guestKey },
+        body: JSON.stringify({ text: "Need a bakery website.", category: "website" }),
+      });
+      assert.equal(confRes.status, 429);
+
+      // Secondary caps MUST NOT consume the 5 free /extract analyses
+      assert.equal(dbModule.getGuestAnalysisUsage(owner).used, 0);
+      const extractRes = await fetch(`${srv.baseUrl}/api/gemini/extract`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": guestKey },
+        body: JSON.stringify({ text: "Need a bakery website.", category: "website" }),
+      });
+      assert.equal(extractRes.status, 200);
+      assert.equal(dbModule.getGuestAnalysisUsage(owner).used, 1);
+
+      // Fresh guest key can increment each secondary route without affecting extract quota
+      const guestKey2 = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+      const owner2 = dbModule.formatGuestOwner(guestKey2);
+      const corrOk = await fetch(`${srv.baseUrl}/api/gemini/correct-quotes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": guestKey2 },
+        body: JSON.stringify({
+          sourceText: "Need a bakery website.",
+          failedPoints: [{ id: "p1", text: "Bakery", quote: "bakry" }],
+        }),
+      });
+      assert.equal(corrOk.status, 200);
+      assert.equal(dbModule.getGuestRouteUsage(owner2, "correct-quotes").used, 1);
+      assert.equal(dbModule.getGuestAnalysisUsage(owner2).used, 0);
+    } finally {
+      await stopTempServer(srv.server);
+    }
+  });
+
+  it("enforces per-IP rate limit across all four Gemini routes even when rotating guest keys, while separating distinct proxied IPs", async () => {
+    const stubGemini: NonNullable<Parameters<typeof serverModule.createApp>[0]>["geminiCreate"] = async (args) => {
+      if (args.input.includes("<failed_points>")) {
+        return { output_text: JSON.stringify({ corrections: [] }) };
+      }
+      if (args.input.includes("<client_reply>")) {
+        return { output_text: JSON.stringify({ decisions: [] }) };
+      }
+      if (args.input.includes("Valid decision IDs:")) {
+        return { output_text: JSON.stringify({ suggestions: [] }) };
+      }
+      return { output_text: JSON.stringify({ projectType: "Website", points: [] }) };
+    };
+
+    const srv = await startTempServer({
+      geminiCreate: stubGemini,
+      ipLimitPerMin: 4,
+      ipLimitPerHour: 10,
+      trustProxy: 1,
+    });
+
+    try {
+      const ipA = "203.0.113.10";
+      const ipB = "203.0.113.20";
+
+      // Send 4 requests across all four routes from ipA using 4 DIFFERENT guest keys
+      const r1 = await fetch(`${srv.baseUrl}/api/gemini/extract`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": "11111111111111111111111111111111", "X-Forwarded-For": ipA },
+        body: JSON.stringify({ text: "Need a bakery website.", category: "website" }),
+      });
+      const r2 = await fetch(`${srv.baseUrl}/api/gemini/correct-quotes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": "22222222222222222222222222222222", "X-Forwarded-For": ipA },
+        body: JSON.stringify({ sourceText: "Need a bakery website.", failedPoints: [{ id: "p1", text: "Bakery", quote: "bakry" }] }),
+      });
+      const r3 = await fetch(`${srv.baseUrl}/api/gemini/extract-reply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": "33333333333333333333333333333333", "X-Forwarded-For": ipA },
+        body: JSON.stringify({ replyText: "Budget is 10000", category: "website" }),
+      });
+      const r4 = await fetch(`${srv.baseUrl}/api/gemini/detect-conflicts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": "44444444444444444444444444444444", "X-Forwarded-For": ipA },
+        body: JSON.stringify({ text: "Need a bakery website.", category: "website" }),
+      });
+      assert.equal(r1.status, 200);
+      assert.equal(r2.status, 200);
+      assert.equal(r3.status, 200);
+      assert.equal(r4.status, 200);
+
+      // 5th request from ipA with a brand-new guest key -> MUST return 429!
+      const r5 = await fetch(`${srv.baseUrl}/api/gemini/extract`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": "55555555555555555555555555555555", "X-Forwarded-For": ipA },
+        body: JSON.stringify({ text: "Need a bakery website.", category: "website" }),
+      });
+      assert.equal(r5.status, 429);
+      const r5Body = (await r5.json()) as { error: string; code: string };
+      assert.equal(r5Body.code, "RATE_LIMIT");
+      assert.ok(r5Body.error.toLowerCase().includes("too many ai requests"));
+
+      // Distinct client IP behind the proxy (ipB) is NOT blocked by ipA
+      const rOtherIp = await fetch(`${srv.baseUrl}/api/gemini/extract`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": "66666666666666666666666666666666", "X-Forwarded-For": ipB },
+        body: JSON.stringify({ text: "Need a bakery website.", category: "website" }),
+      });
+      assert.equal(rOtherIp.status, 200);
+    } finally {
+      await stopTempServer(srv.server);
+    }
   });
 });

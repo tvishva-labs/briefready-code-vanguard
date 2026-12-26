@@ -1,5 +1,9 @@
 import { CATEGORY_LABELS, getChecklistForCategory } from "../data/checklist.ts";
 import { buildAssumptionGuard, createInitialSubFields, generateBrief } from "./brief.ts";
+import {
+  detectDeterministicIssues,
+  getOpenContradictionChecklistIds,
+} from "./conflicts.ts";
 import { rankQuestions } from "./ranker.ts";
 import { calculateReadiness } from "./readiness.ts";
 import { detectInjectionMatches, findVagueHighlights, isPointInjectionLike } from "./validator.ts";
@@ -45,68 +49,99 @@ export function runFallbackAnalysis(
     .filter((pt) => !isPointInjectionLike(pt));
 
   const subFields = createInitialSubFields(category);
+  const issues = detectDeterministicIssues(
+    category,
+    [{ sourceId: "request", sourceLabel: "Request", text }],
+    vaguePoints,
+    subFields,
+    [],
+  );
+  const blockedIds = getOpenContradictionChecklistIds(issues);
+  const openContradictions = issues.filter(
+    (i) => i.status === "open" && i.type === "contradiction",
+  ).length;
+  const openDeps = issues.filter(
+    (i) => i.status === "open" && i.type === "dependency",
+  ).length;
 
-  const decisions: Decision[] = checklist.map((item) => ({
-    checklistId: item.id,
-    label: item.label,
-    weight: item.weight,
-    state: "missing",
-    summary: "Needs manual review (fallback mode)",
-    sourceLabel: "Checklist",
-    evidencePointIds: [],
-    needsHumanReview: true,
-    reviewStatus: "pending",
-  }));
+  const decisions: Decision[] = checklist.map((item) => {
+    const isBlocked = blockedIds.has(item.id);
+    return {
+      checklistId: item.id,
+      label: item.label,
+      weight: item.weight,
+      state: isBlocked ? "unclear" : "missing",
+      summary: isBlocked
+        ? "Conflict — needs clarification"
+        : "Needs manual review (fallback mode)",
+      sourceLabel: isBlocked ? "Conflict check" : "Checklist",
+      evidencePointIds: [],
+      needsHumanReview: true,
+      reviewStatus: "pending",
+    };
+  });
 
-  const questions = rankQuestions(decisions, category);
-  const readiness = calculateReadiness(decisions, category);
+  const questions = rankQuestions(decisions, category, issues);
+  const readiness = calculateReadiness(decisions, category, issues);
   const { text: briefText, fields: briefFields } = generateBrief(
     `${categoryLabel} (manual review)`,
     vaguePoints,
     subFields,
     {},
     category,
+    blockedIds,
   );
   const assumptions = buildAssumptionGuard(text, vaguePoints, subFields, category);
 
   const elapsedFallback = Math.max(1, Math.round(performance.now() - stepStart));
 
-  const steps: AgentStep[] = [
-    ...existingSteps,
-    ...(injectionMatches.length > 0
-      ? [
-          {
-            id: existingSteps.length + 1,
-            tool: "injectionGuard",
-            summary: `Instruction-like text ignored (${injectionMatches.length} phrase(s))`,
-            elapsedMs: 1,
-            status: "ok" as const,
-          },
-        ]
-      : []),
-    {
-      id: existingSteps.length + (injectionMatches.length > 0 ? 2 : 1),
-      tool: "fallbackMode",
-      summary: `Rule-based fallback active: ${vagueHighlights.length} vague terms flagged, ${decisions.length} decisions marked Missing for manual review`,
-      detail: reason,
-      elapsedMs: elapsedFallback,
-      status: "warn",
-    },
-    {
-      id: existingSteps.length + (injectionMatches.length > 0 ? 3 : 2),
-      tool: "rankQuestions",
-      summary: `Questions ranked: ${questions.length}`,
+  const steps: AgentStep[] = [...existingSteps];
+  const pushStep = (step: Omit<AgentStep, "id">) => {
+    steps.push({ id: steps.length + 1, ...step });
+  };
+
+  if (injectionMatches.length > 0) {
+    pushStep({
+      tool: "injectionGuard",
+      summary: `Instruction-like text ignored (${injectionMatches.length} phrase(s))`,
       elapsedMs: 1,
       status: "ok",
-    },
-    {
-      id: existingSteps.length + (injectionMatches.length > 0 ? 4 : 3),
-      tool: "generateBrief",
-      summary: "Brief skeleton generated (all fields set to To be confirmed)",
+    });
+  }
+
+  pushStep({
+    tool: "fallbackMode",
+    summary: `Rule-based fallback active: ${vagueHighlights.length} vague terms flagged, ${decisions.length} decisions marked for manual review`,
+    detail: reason,
+    elapsedMs: elapsedFallback,
+    status: "warn",
+  });
+
+  if (issues.length > 0) {
+    pushStep({
+      tool: "detectConflicts",
+      summary: `Conflicts & dependencies: ${openContradictions} contradiction(s), ${openDeps} dependency check(s)`,
       elapsedMs: 1,
-      status: "ok",
-    },
-  ];
+      status: openContradictions > 0 ? "warn" : "ok",
+    });
+  }
+
+  pushStep({
+    tool: "rankQuestions",
+    summary: `Questions ranked: ${questions.length}`,
+    elapsedMs: 1,
+    status: "ok",
+  });
+
+  pushStep({
+    tool: "generateBrief",
+    summary:
+      blockedIds.size > 0
+        ? "Brief skeleton generated (conflicts flagged, remaining fields set to To be confirmed)"
+        : "Brief skeleton generated (all fields set to To be confirmed)",
+    elapsedMs: 1,
+    status: "ok",
+  });
 
   return {
     status: "complete",
@@ -116,6 +151,7 @@ export function runFallbackAnalysis(
     points: vaguePoints,
     decisions,
     subFields,
+    issues,
     questions,
     readiness,
     assumptions,

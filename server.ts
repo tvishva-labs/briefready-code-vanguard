@@ -11,11 +11,15 @@ import {
   formatUserOwner,
   getDb,
   getGuestAnalysisUsage,
+  getGuestRouteUsage,
   getHistoryForProject,
   getProjectForOwner,
   getStorageInfo,
   GUEST_ANALYSIS_LIMIT,
+  GUEST_ROUTE_LIMITS,
+  type GuestLimitedRoute,
   incrementGuestAnalysisUsage,
+  incrementGuestRouteUsage,
   listProjectsForOwner,
   migrateGuestProjectsToUser,
   updateProjectForOwner,
@@ -32,6 +36,35 @@ const CORRECTION_MAX_OUTPUT_TOKENS = 500;
 const REPLY_MAX_OUTPUT_TOKENS = 700;
 const CONFLICT_MAX_OUTPUT_TOKENS = 800;
 const SERVER_GEMINI_TIMEOUT_MS = 22000;
+const DEFAULT_IP_LIMIT_PER_MIN = 20;
+const DEFAULT_IP_LIMIT_PER_HOUR = 60;
+const ONE_MINUTE_MS = 60 * 1000;
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const MAX_TRACKED_IPS = 10000;
+
+const GUEST_ROUTE_LABELS: Record<GuestLimitedRoute, string> = {
+  "correct-quotes": "quote repair",
+  "extract-reply": "client reply extraction",
+  "detect-conflicts": "conflict detection",
+};
+
+type GeminiCreateFn = (args: {
+  model: string;
+  system_instruction: string;
+  input: string;
+  store: boolean;
+  generation_config: Record<string, unknown>;
+  response_format: Record<string, unknown>;
+}) => Promise<{ output_text?: string }>;
+
+export interface CreateAppOptions {
+  attachVite?: boolean;
+  trustProxy?: number | boolean | string;
+  ipLimitPerMin?: number;
+  ipLimitPerHour?: number;
+  /** Internal test hook for exercising quota/route logic without calling live Gemini. */
+  geminiCreate?: GeminiCreateFn;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label = "Gemini request timed out."): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -519,11 +552,91 @@ function classifyGeminiError(
   };
 }
 
-export async function createApp(options?: { attachVite?: boolean }) {
+export async function createApp(options?: CreateAppOptions) {
   // Initialize SQLite database schema on startup
   getDb();
 
   const app = express();
+
+  // Trust the hosting reverse proxy hop (e.g. Cloud Run / Google Front End) so req.ip
+  // distinguishes real users while resisting spoofed X-Forwarded-For chains.
+  const trustProxyRaw = options?.trustProxy ?? process.env.TRUST_PROXY;
+  const trustProxy =
+    trustProxyRaw === undefined
+      ? 1
+      : trustProxyRaw === true || trustProxyRaw === "true"
+        ? true
+        : trustProxyRaw === false || trustProxyRaw === "false"
+          ? false
+          : Number.isFinite(Number(trustProxyRaw))
+            ? Number(trustProxyRaw)
+            : 1;
+  app.set("trust proxy", trustProxy);
+
+  const geminiCreate: GeminiCreateFn =
+    options?.geminiCreate ??
+    (async (args) => {
+      const result = await ai.interactions.create(
+        args as Parameters<typeof ai.interactions.create>[0],
+      );
+      return { output_text: (result as { output_text?: string }).output_text };
+    });
+  const hasGeminiBackend = Boolean(API_KEY) || Boolean(options?.geminiCreate);
+
+  // Per-IP sliding-window rate limiter across all four /api/gemini/* routes so
+  // generating new guest workspace keys cannot bypass quota protection.
+  const ipLimitPerMin = Math.max(1, options?.ipLimitPerMin ?? DEFAULT_IP_LIMIT_PER_MIN);
+  const ipLimitPerHour = Math.max(ipLimitPerMin, options?.ipLimitPerHour ?? DEFAULT_IP_LIMIT_PER_HOUR);
+  const ipRequests = new Map<string, number[]>();
+
+  const enforceGeminiIpRateLimit = (
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ) => {
+    const rawIp = req.ip || req.socket.remoteAddress || "unknown";
+    const ip = rawIp.startsWith("::ffff:") ? rawIp.slice(7) : rawIp;
+    const now = Date.now();
+
+    if (ipRequests.size > MAX_TRACKED_IPS) {
+      for (const [key, list] of ipRequests.entries()) {
+        const recent = list.filter((t) => now - t < ONE_HOUR_MS);
+        if (recent.length === 0) ipRequests.delete(key);
+        else ipRequests.set(key, recent);
+      }
+    }
+
+    const recentHour = (ipRequests.get(ip) ?? []).filter((t) => now - t < ONE_HOUR_MS);
+    const recentMin = recentHour.filter((t) => now - t < ONE_MINUTE_MS);
+
+    if (recentMin.length >= ipLimitPerMin) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((ONE_MINUTE_MS - (now - recentMin[0])) / 1000));
+      res.setHeader("Retry-After", String(retryAfterSeconds));
+      res.status(429).json({
+        error: `Too many AI requests from your network (${ipLimitPerMin}/min limit). Please wait ${retryAfterSeconds}s and try again.`,
+        code: "RATE_LIMIT",
+        retryable: false,
+        retryAfterSeconds,
+      });
+      return;
+    }
+
+    if (recentHour.length >= ipLimitPerHour) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((ONE_HOUR_MS - (now - recentHour[0])) / 1000));
+      res.setHeader("Retry-After", String(retryAfterSeconds));
+      res.status(429).json({
+        error: `Hourly AI request limit reached for your network (${ipLimitPerHour}/hr). Please wait or try again later.`,
+        code: "RATE_LIMIT",
+        retryable: false,
+        retryAfterSeconds,
+      });
+      return;
+    }
+
+    recentHour.push(now);
+    ipRequests.set(ip, recentHour);
+    next();
+  };
 
   // Baseline security headers (avoid X-Frame-Options so iframe preview works cleanly)
   app.use((_req, res, next) => {
@@ -783,10 +896,44 @@ export async function createApp(options?: { attachVite?: boolean }) {
     res.json({ unlimited: false, ...usage });
   });
 
-  // Track concurrent in-flight guest extractions to prevent parallel requests bypassing the 5-analysis cap.
+  // Track concurrent in-flight guest extractions to prevent parallel requests bypassing caps.
   const inFlightGuestExtracts = new Map<string, number>();
+  const inFlightGuestRoutes = new Map<string, number>();
 
-  app.post("/api/gemini/extract", requireCallerAuth, async (req, res) => {
+  const checkGuestRouteQuota = (
+    ownerHash: string,
+    route: GuestLimitedRoute,
+    res: express.Response,
+  ): { release: () => void } | null => {
+    const usage = getGuestRouteUsage(ownerHash, route);
+    const key = `${ownerHash}:${route}`;
+    const inFlight = inFlightGuestRoutes.get(key) ?? 0;
+    if (usage.used + inFlight >= usage.limit) {
+      res.status(429).json({
+        error: `Guest limit reached for ${GUEST_ROUTE_LABELS[route]} (${usage.limit} calls). Sign in to continue without guest limits.`,
+        code: "RATE_LIMIT",
+        retryable: false,
+        guestRouteLimit: true,
+        route,
+        retryAfterSeconds: 60,
+        usage,
+      });
+      return null;
+    }
+    inFlightGuestRoutes.set(key, inFlight + 1);
+    let released = false;
+    return {
+      release: () => {
+        if (released) return;
+        released = true;
+        const current = inFlightGuestRoutes.get(key) ?? 1;
+        if (current <= 1) inFlightGuestRoutes.delete(key);
+        else inFlightGuestRoutes.set(key, current - 1);
+      },
+    };
+  };
+
+  app.post("/api/gemini/extract", requireCallerAuth, enforceGeminiIpRateLimit, async (req, res) => {
     const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
     const category = parseCategory(req.body?.category);
     if (!category) {
@@ -801,7 +948,7 @@ export async function createApp(options?: { attachVite?: boolean }) {
       res.status(400).json({ error: `Request text exceeds ${MAX_TEXT_LENGTH} characters.`, code: "TOO_LONG", retryable: false });
       return;
     }
-    if (!API_KEY) {
+    if (!hasGeminiBackend) {
       res.status(503).json({
         error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",
@@ -841,7 +988,7 @@ export async function createApp(options?: { attachVite?: boolean }) {
       ].join("\n");
 
       const interaction = await withTimeout(
-        ai.interactions.create({
+        geminiCreate({
           model: MODEL,
           system_instruction: EXTRACTION_INSTRUCTION_BY_CATEGORY[category],
           input: prompt,
@@ -908,7 +1055,7 @@ export async function createApp(options?: { attachVite?: boolean }) {
     }
   });
 
-  app.post("/api/gemini/correct-quotes", requireCallerAuth, async (req, res) => {
+  app.post("/api/gemini/correct-quotes", requireCallerAuth, enforceGeminiIpRateLimit, async (req, res) => {
     const sourceText = typeof req.body?.sourceText === "string" ? req.body.sourceText.trim() : "";
     const failedPoints = Array.isArray(req.body?.failedPoints) ? req.body.failedPoints : [];
 
@@ -924,7 +1071,7 @@ export async function createApp(options?: { attachVite?: boolean }) {
       res.status(400).json({ error: "Too many failed points in correction request.", code: "INVALID_INPUT", retryable: false });
       return;
     }
-    if (!API_KEY) {
+    if (!hasGeminiBackend) {
       res.status(503).json({
         error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",
@@ -932,6 +1079,11 @@ export async function createApp(options?: { attachVite?: boolean }) {
       });
       return;
     }
+
+    const isGuestCaller = res.locals.authMode === "guest";
+    const ownerHash = res.locals.ownerHash as string;
+    const guestSlot = isGuestCaller ? checkGuestRouteQuota(ownerHash, "correct-quotes", res) : null;
+    if (isGuestCaller && !guestSlot) return;
 
     const sanitizedPoints = (failedPoints as unknown[])
       .filter((p: unknown): p is { id: string; text: string; quote?: string } =>
@@ -954,7 +1106,7 @@ export async function createApp(options?: { attachVite?: boolean }) {
       ].join("\n");
 
       const interaction = await withTimeout(
-        ai.interactions.create({
+        geminiCreate({
           model: MODEL,
           system_instruction: CORRECTION_SYSTEM_INSTRUCTION,
           input: prompt,
@@ -992,6 +1144,10 @@ export async function createApp(options?: { attachVite?: boolean }) {
         return;
       }
 
+      if (isGuestCaller) {
+        incrementGuestRouteUsage(ownerHash, "correct-quotes");
+      }
+
       res.json(validated);
     } catch (err) {
       const info = classifyGeminiError(err);
@@ -1001,10 +1157,12 @@ export async function createApp(options?: { attachVite?: boolean }) {
         retryable: info.retryable,
         retryAfterSeconds: info.retryAfterSeconds,
       });
+    } finally {
+      guestSlot?.release();
     }
   });
 
-  app.post("/api/gemini/extract-reply", requireCallerAuth, async (req, res) => {
+  app.post("/api/gemini/extract-reply", requireCallerAuth, enforceGeminiIpRateLimit, async (req, res) => {
     const replyText = typeof req.body?.replyText === "string" ? req.body.replyText.trim() : "";
     const category = parseCategory(req.body?.category);
     if (!category) {
@@ -1019,7 +1177,7 @@ export async function createApp(options?: { attachVite?: boolean }) {
       res.status(400).json({ error: `Reply text exceeds ${MAX_TEXT_LENGTH} characters.`, code: "TOO_LONG", retryable: false });
       return;
     }
-    if (!API_KEY) {
+    if (!hasGeminiBackend) {
       res.status(503).json({
         error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",
@@ -1027,6 +1185,11 @@ export async function createApp(options?: { attachVite?: boolean }) {
       });
       return;
     }
+
+    const isGuestCaller = res.locals.authMode === "guest";
+    const ownerHash = res.locals.ownerHash as string;
+    const guestSlot = isGuestCaller ? checkGuestRouteQuota(ownerHash, "extract-reply", res) : null;
+    if (isGuestCaller && !guestSlot) return;
 
     try {
       const allowedIds = CHECKLIST_BY_CATEGORY[category];
@@ -1039,7 +1202,7 @@ export async function createApp(options?: { attachVite?: boolean }) {
       ].join("\n");
 
       const interaction = await withTimeout(
-        ai.interactions.create({
+        geminiCreate({
           model: MODEL,
           system_instruction: REPLY_INSTRUCTION_BY_CATEGORY[category],
           input: prompt,
@@ -1077,6 +1240,10 @@ export async function createApp(options?: { attachVite?: boolean }) {
         return;
       }
 
+      if (isGuestCaller) {
+        incrementGuestRouteUsage(ownerHash, "extract-reply");
+      }
+
       res.json(validated);
     } catch (err) {
       const info = classifyGeminiError(err);
@@ -1086,10 +1253,12 @@ export async function createApp(options?: { attachVite?: boolean }) {
         retryable: info.retryable,
         retryAfterSeconds: info.retryAfterSeconds,
       });
+    } finally {
+      guestSlot?.release();
     }
   });
 
-  app.post("/api/gemini/detect-conflicts", requireCallerAuth, async (req, res) => {
+  app.post("/api/gemini/detect-conflicts", requireCallerAuth, enforceGeminiIpRateLimit, async (req, res) => {
     const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
     const category = parseCategory(req.body?.category);
     const replies = Array.isArray(req.body?.replies) ? req.body.replies : [];
@@ -1106,7 +1275,7 @@ export async function createApp(options?: { attachVite?: boolean }) {
       res.status(400).json({ error: `Request text exceeds ${MAX_TEXT_LENGTH} characters.`, code: "TOO_LONG", retryable: false });
       return;
     }
-    if (!API_KEY) {
+    if (!hasGeminiBackend) {
       res.status(503).json({
         error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",
@@ -1114,6 +1283,11 @@ export async function createApp(options?: { attachVite?: boolean }) {
       });
       return;
     }
+
+    const isGuestCaller = res.locals.authMode === "guest";
+    const ownerHash = res.locals.ownerHash as string;
+    const guestSlot = isGuestCaller ? checkGuestRouteQuota(ownerHash, "detect-conflicts", res) : null;
+    if (isGuestCaller && !guestSlot) return;
 
     const sanitizedReplies = (replies as unknown[])
       .filter((r): r is { label?: string; text: string } =>
@@ -1143,7 +1317,7 @@ export async function createApp(options?: { attachVite?: boolean }) {
       ].join("\n");
 
       const interaction = await withTimeout(
-        ai.interactions.create({
+        geminiCreate({
           model: MODEL,
           system_instruction: CONFLICT_SYSTEM_INSTRUCTION,
           input: prompt,
@@ -1181,6 +1355,10 @@ export async function createApp(options?: { attachVite?: boolean }) {
         return;
       }
 
+      if (isGuestCaller) {
+        incrementGuestRouteUsage(ownerHash, "detect-conflicts");
+      }
+
       res.json(validated);
     } catch (err) {
       const info = classifyGeminiError(err);
@@ -1190,6 +1368,8 @@ export async function createApp(options?: { attachVite?: boolean }) {
         retryable: info.retryable,
         retryAfterSeconds: info.retryAfterSeconds,
       });
+    } finally {
+      guestSlot?.release();
     }
   });
 

@@ -1429,7 +1429,7 @@ export default function App() {
         <footer className="border-t border-white/10 bg-[#030817]/88 py-5 backdrop-blur-md">
           <div className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#94A8CE]">
             <span>
-              BriefReady &middot; CodeWarriors India 2026 BuildX, Round 2 &middot; Team Code Vanguard &middot; Agentic AI
+              BriefReady &middot; CodeWarriors India 2026 BuildX, Final Round &middot; Team Code Vanguard &middot; Agentic AI
             </span>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="tabular-nums text-[#C2CEE8]">

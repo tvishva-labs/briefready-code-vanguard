@@ -1307,7 +1307,9 @@ async function buildAnalysisFromExtraction(
         elapsedMs: Math.max(1, Math.round(performance.now() - t5)),
         status: downgradedSpans > 0 ? "warn" : "ok",
       });
-    } catch {
+    } catch (err) {
+      const is429 = err instanceof GeminiServiceError && (err.status === 429 || err.code === "RATE_LIMIT");
+      const detail = err instanceof Error ? err.message : undefined;
       finalPoints = finalPoints.map((pt) => {
         if (pt.quoteVerified) return pt;
         downgradedSpans += 1;
@@ -1324,7 +1326,10 @@ async function buildAnalysisFromExtraction(
       });
       pushStep({
         tool: "correctQuotes",
-        summary: `${failedCount} quote${failedCount === 1 ? "" : "s"} not matched → correction unavailable → downgraded to Unclear, flagged for review`,
+        summary: is429
+          ? `${failedCount} quote${failedCount === 1 ? "" : "s"} not matched → rate limit (429) on quote repair → downgraded to Unclear`
+          : `${failedCount} quote${failedCount === 1 ? "" : "s"} not matched → correction unavailable → downgraded to Unclear, flagged for review`,
+        detail,
         elapsedMs: Math.max(1, Math.round(performance.now() - t5)),
         status: "warn",
       });
@@ -1366,8 +1371,18 @@ async function buildAnalysisFromExtraction(
       const verifiedAi = verifyAiConflictSuggestions(aiRes.suggestions, sources, category, issues);
       issues = [...issues, ...verifiedAi.accepted];
       aiRejected = verifiedAi.rejectedCount;
-    } catch {
+    } catch (err) {
       // Deterministic rules remain authoritative when Gemini conflict detection is unavailable.
+      const is429 = err instanceof GeminiServiceError && (err.status === 429 || err.code === "RATE_LIMIT");
+      if (is429) {
+        pushStep({
+          tool: "detectConflicts",
+          summary: "AI conflict suggestions paused (429 limit reached) — deterministic checks still applied",
+          detail: err.message,
+          elapsedMs: Math.max(1, Math.round(performance.now() - t6)),
+          status: "warn",
+        });
+      }
     }
   }
 
