@@ -1,3 +1,4 @@
+import { CATEGORY_LABELS, getChecklistForCategory } from "../data/checklist.ts";
 import type {
   AssumptionGuardItem,
   BriefField,
@@ -5,94 +6,66 @@ import type {
   ChecklistId,
   DeliverableItem,
   Point,
+  ProjectCategory,
   SubFieldKey,
   SubFieldState,
 } from "../types.ts";
 
-export function createInitialSubFields(): Record<SubFieldKey, SubFieldState> {
+function makeSubField(
+  key: SubFieldKey,
+  label: string,
+  checklistId: ChecklistId,
+): SubFieldState {
   return {
-    budget: {
-      key: "budget",
-      label: "Budget",
-      checklistId: "budget",
-      state: "missing",
-      value: "To be confirmed",
-    },
-    deadline: {
-      key: "deadline",
-      label: "Deadline",
-      checklistId: "deadline",
-      state: "missing",
-      value: "To be confirmed",
-    },
-    pages: {
-      key: "pages",
-      label: "Pages",
-      checklistId: "pages",
-      state: "missing",
-      value: "To be confirmed",
-    },
-    online_payment: {
-      key: "online_payment",
-      label: "Online payment",
-      checklistId: "order_fulfilment_payment",
-      state: "missing",
-      value: "To be confirmed",
-    },
-    order_fulfilment: {
-      key: "order_fulfilment",
-      label: "Order fulfilment",
-      checklistId: "order_fulfilment_payment",
-      state: "missing",
-      value: "To be confirmed",
-    },
-    payment_at_pickup: {
-      key: "payment_at_pickup",
-      label: "Payment at pickup",
-      checklistId: "order_fulfilment_payment",
-      state: "missing",
-      value: "To be confirmed",
-    },
-    product_images: {
-      key: "product_images",
-      label: "Product images",
-      checklistId: "content_provider",
-      state: "missing",
-      value: "To be confirmed",
-    },
-    product_text: {
-      key: "product_text",
-      label: "Product descriptions and text",
-      checklistId: "content_provider",
-      state: "missing",
-      value: "To be confirmed",
-    },
-    style_reference: {
-      key: "style_reference",
-      label: "Style",
-      checklistId: "style_reference",
-      state: "missing",
-      value: "To be confirmed",
-    },
-    hosting_domain: {
-      key: "hosting_domain",
-      label: "Hosting / domain",
-      checklistId: "hosting_domain",
-      state: "missing",
-      value: "To be confirmed",
-    },
+    key,
+    label,
+    checklistId,
+    state: "missing",
+    value: "To be confirmed",
   };
 }
 
-function fieldValue(sf: SubFieldState): string {
-  if (sf.state === "confirmed" || sf.state === "not_required") {
+export function createInitialSubFields(
+  category: ProjectCategory = "website",
+): Partial<Record<SubFieldKey, SubFieldState>> {
+  if (category === "website") {
+    return {
+      budget: makeSubField("budget", "Budget", "budget"),
+      deadline: makeSubField("deadline", "Deadline", "deadline"),
+      pages: makeSubField("pages", "Pages", "pages"),
+      online_payment: makeSubField("online_payment", "Online payment", "order_fulfilment_payment"),
+      order_fulfilment: makeSubField("order_fulfilment", "Order fulfilment", "order_fulfilment_payment"),
+      payment_at_pickup: makeSubField("payment_at_pickup", "Payment at pickup", "order_fulfilment_payment"),
+      product_images: makeSubField("product_images", "Product images", "content_provider"),
+      product_text: makeSubField("product_text", "Product descriptions and text", "content_provider"),
+      style_reference: makeSubField("style_reference", "Style", "style_reference"),
+      hosting_domain: makeSubField("hosting_domain", "Hosting / domain", "hosting_domain"),
+    };
+  }
+
+  const out: Partial<Record<SubFieldKey, SubFieldState>> = {};
+  for (const item of getChecklistForCategory(category)) {
+    if (item.subFields && item.subFields.length > 0) {
+      for (const sf of item.subFields) {
+        out[sf.key] = makeSubField(sf.key, sf.label, item.id);
+      }
+    } else {
+      const key = item.id as SubFieldKey;
+      out[key] = makeSubField(key, item.label, item.id);
+    }
+  }
+  return out;
+}
+
+function fieldValue(sf: SubFieldState | undefined): string {
+  if (sf && (sf.state === "confirmed" || sf.state === "not_required")) {
     return sf.value || "Confirmed";
   }
   return "To be confirmed";
 }
 
-function isFieldConfirmed(sf: SubFieldState): boolean {
-  return sf.state === "confirmed" || sf.state === "not_required";
+function isFieldConfirmed(sf: SubFieldState | undefined): boolean {
+  return Boolean(sf && (sf.state === "confirmed" || sf.state === "not_required"));
 }
 
 function deriveDynamicPointLabel(pt: Point): string {
@@ -101,7 +74,7 @@ function deriveDynamicPointLabel(pt: Point): string {
   }
   const source = (pt.originalText || pt.text || "").trim();
   const stripped = source
-    .replace(/^(?:client\s+(?:wants?|needs?|asks?\s+for)|unclear\s+requirement(?:\s+for)?|need(?:s)?|want(?:s)?|include|make\s+(?:the\s+)?(?:website|site)\s+)/i, "")
+    .replace(/^(?:client\s+(?:wants?|needs?|asks?\s+for)|unclear\s+requirement(?:\s+for)?|need(?:s)?|want(?:s)?|include|make\s+(?:the\s+)?(?:website|site|app|store)\s+)/i, "")
     .replace(/[.!?]+$/, "")
     .trim();
   const candidate = stripped || source || "Clarified requirement";
@@ -110,102 +83,138 @@ function deriveDynamicPointLabel(pt: Point): string {
 }
 
 export function buildBriefFields(
-  subFields: Record<SubFieldKey, SubFieldState>,
+  subFields: Partial<Record<SubFieldKey, SubFieldState>>,
   points: Point[] = [],
   checklistApprovals: Partial<Record<ChecklistId, ChecklistApprovalRecord>> = {},
+  category: ProjectCategory = "website",
 ): BriefField[] {
-  const paymentParts: string[] = [];
-  const paymentConfirmed =
-    isFieldConfirmed(subFields.online_payment) ||
-    isFieldConfirmed(subFields.order_fulfilment) ||
-    isFieldConfirmed(subFields.payment_at_pickup);
+  let baseFields: BriefField[];
 
-  if (paymentConfirmed) {
-    paymentParts.push(`Online payment: ${fieldValue(subFields.online_payment)}`);
-    paymentParts.push(`Fulfilment: ${fieldValue(subFields.order_fulfilment)}`);
-    paymentParts.push(`Payment at pickup: ${fieldValue(subFields.payment_at_pickup)}`);
+  if (category === "website") {
+    const op = subFields.online_payment;
+    const of = subFields.order_fulfilment;
+    const pap = subFields.payment_at_pickup;
+    const imgs = subFields.product_images;
+    const txt = subFields.product_text;
+
+    const paymentParts: string[] = [];
+    const paymentConfirmed =
+      isFieldConfirmed(op) || isFieldConfirmed(of) || isFieldConfirmed(pap);
+
+    if (paymentConfirmed) {
+      paymentParts.push(`Online payment: ${fieldValue(op)}`);
+      paymentParts.push(`Fulfilment: ${fieldValue(of)}`);
+      paymentParts.push(`Payment at pickup: ${fieldValue(pap)}`);
+    }
+
+    const contentParts: string[] = [];
+    const contentConfirmed = isFieldConfirmed(imgs) || isFieldConfirmed(txt);
+
+    if (contentConfirmed) {
+      contentParts.push(`Images: ${fieldValue(imgs)}`);
+      contentParts.push(`Text: ${fieldValue(txt)}`);
+    }
+
+    baseFields = [
+      {
+        key: "style",
+        checklistId: "style_reference",
+        label: "Style",
+        value: fieldValue(subFields.style_reference),
+        isConfirmed: isFieldConfirmed(subFields.style_reference),
+        flashReplyNumber: subFields.style_reference?.updatedAtReply,
+      },
+      {
+        key: "deadline",
+        checklistId: "deadline",
+        label: "Deadline",
+        value: fieldValue(subFields.deadline),
+        isConfirmed: isFieldConfirmed(subFields.deadline),
+        flashReplyNumber: subFields.deadline?.updatedAtReply,
+      },
+      {
+        key: "pages",
+        checklistId: "pages",
+        label: "Pages",
+        value: fieldValue(subFields.pages),
+        isConfirmed: isFieldConfirmed(subFields.pages),
+        flashReplyNumber: subFields.pages?.updatedAtReply,
+      },
+      {
+        key: "online_ordering",
+        label: "Online ordering",
+        value: "To be confirmed",
+        isConfirmed: false,
+      },
+      {
+        key: "order_fulfilment_payment",
+        checklistId: "order_fulfilment_payment",
+        label: "Payment / pickup / delivery",
+        value: paymentConfirmed ? paymentParts.join(" · ") : "To be confirmed",
+        isConfirmed: paymentConfirmed,
+        flashReplyNumber:
+          Math.max(
+            op?.updatedAtReply ?? 0,
+            of?.updatedAtReply ?? 0,
+            pap?.updatedAtReply ?? 0,
+          ) || undefined,
+      },
+      {
+        key: "content_provider",
+        checklistId: "content_provider",
+        label: "Content (images, text)",
+        value: contentConfirmed ? contentParts.join(" · ") : "To be confirmed",
+        isConfirmed: contentConfirmed,
+        flashReplyNumber:
+          Math.max(imgs?.updatedAtReply ?? 0, txt?.updatedAtReply ?? 0) || undefined,
+      },
+      {
+        key: "hosting_domain",
+        checklistId: "hosting_domain",
+        label: "Hosting / domain",
+        value: fieldValue(subFields.hosting_domain),
+        isConfirmed: isFieldConfirmed(subFields.hosting_domain),
+        flashReplyNumber: subFields.hosting_domain?.updatedAtReply,
+      },
+      {
+        key: "budget",
+        checklistId: "budget",
+        label: "Budget",
+        value: fieldValue(subFields.budget),
+        isConfirmed: isFieldConfirmed(subFields.budget),
+        flashReplyNumber: subFields.budget?.updatedAtReply,
+      },
+    ];
+  } else {
+    baseFields = getChecklistForCategory(category).map((item) => {
+      if (item.id === "content_provider") {
+        const imgs = subFields.product_images;
+        const txt = subFields.product_text;
+        const confirmed = isFieldConfirmed(imgs) || isFieldConfirmed(txt);
+        return {
+          key: item.id,
+          checklistId: item.id,
+          label: item.label,
+          value: confirmed
+            ? `Images: ${fieldValue(imgs)} · Text: ${fieldValue(txt)}`
+            : "To be confirmed",
+          isConfirmed: confirmed,
+          flashReplyNumber:
+            Math.max(imgs?.updatedAtReply ?? 0, txt?.updatedAtReply ?? 0) || undefined,
+        };
+      }
+      const key = item.id as SubFieldKey;
+      const sf = subFields[key];
+      return {
+        key: item.id === "style_reference" ? "style" : item.id,
+        checklistId: item.id,
+        label: item.id === "style_reference" ? "Style" : item.label,
+        value: fieldValue(sf),
+        isConfirmed: isFieldConfirmed(sf),
+        flashReplyNumber: sf?.updatedAtReply,
+      };
+    });
   }
-
-  const contentParts: string[] = [];
-  const contentConfirmed =
-    isFieldConfirmed(subFields.product_images) || isFieldConfirmed(subFields.product_text);
-
-  if (contentConfirmed) {
-    contentParts.push(`Images: ${fieldValue(subFields.product_images)}`);
-    contentParts.push(`Text: ${fieldValue(subFields.product_text)}`);
-  }
-
-  const baseFields: BriefField[] = [
-    {
-      key: "style",
-      checklistId: "style_reference",
-      label: "Style",
-      value: fieldValue(subFields.style_reference),
-      isConfirmed: isFieldConfirmed(subFields.style_reference),
-      flashReplyNumber: subFields.style_reference.updatedAtReply,
-    },
-    {
-      key: "deadline",
-      checklistId: "deadline",
-      label: "Deadline",
-      value: fieldValue(subFields.deadline),
-      isConfirmed: isFieldConfirmed(subFields.deadline),
-      flashReplyNumber: subFields.deadline.updatedAtReply,
-    },
-    {
-      key: "pages",
-      checklistId: "pages",
-      label: "Pages",
-      value: fieldValue(subFields.pages),
-      isConfirmed: isFieldConfirmed(subFields.pages),
-      flashReplyNumber: subFields.pages.updatedAtReply,
-    },
-    {
-      key: "online_ordering",
-      label: "Online ordering",
-      value: "To be confirmed",
-      isConfirmed: false,
-    },
-    {
-      key: "order_fulfilment_payment",
-      checklistId: "order_fulfilment_payment",
-      label: "Payment / pickup / delivery",
-      value: paymentConfirmed ? paymentParts.join(" · ") : "To be confirmed",
-      isConfirmed: paymentConfirmed,
-      flashReplyNumber: Math.max(
-        subFields.online_payment.updatedAtReply ?? 0,
-        subFields.order_fulfilment.updatedAtReply ?? 0,
-        subFields.payment_at_pickup.updatedAtReply ?? 0,
-      ) || undefined,
-    },
-    {
-      key: "content_provider",
-      checklistId: "content_provider",
-      label: "Content (images, text)",
-      value: contentConfirmed ? contentParts.join(" · ") : "To be confirmed",
-      isConfirmed: contentConfirmed,
-      flashReplyNumber: Math.max(
-        subFields.product_images.updatedAtReply ?? 0,
-        subFields.product_text.updatedAtReply ?? 0,
-      ) || undefined,
-    },
-    {
-      key: "hosting_domain",
-      checklistId: "hosting_domain",
-      label: "Hosting / domain",
-      value: fieldValue(subFields.hosting_domain),
-      isConfirmed: isFieldConfirmed(subFields.hosting_domain),
-      flashReplyNumber: subFields.hosting_domain.updatedAtReply,
-    },
-    {
-      key: "budget",
-      checklistId: "budget",
-      label: "Budget",
-      value: fieldValue(subFields.budget),
-      isConfirmed: isFieldConfirmed(subFields.budget),
-      flashReplyNumber: subFields.budget.updatedAtReply,
-    },
-  ];
 
   // Dynamically apply any approved built-in checklist decision using its stable checklistId
   const appliedBaseFields = baseFields.map((field) => {
@@ -244,10 +253,17 @@ export function buildBriefFields(
 export function generateDeliverables(
   points: Point[],
   existingDeliverables: DeliverableItem[] = [],
+  blockedChecklistIds: Set<ChecklistId> = new Set(),
 ): DeliverableItem[] {
   const checkedByPointId = new Map(existingDeliverables.map((d) => [d.pointId, d.checked]));
   return points
-    .filter((p) => p.kind === "requirement" && p.quoteVerified && p.reviewStatus !== "rejected")
+    .filter(
+      (p) =>
+        p.kind === "requirement" &&
+        p.quoteVerified &&
+        p.reviewStatus !== "rejected" &&
+        !(p.checklistId && blockedChecklistIds.has(p.checklistId)),
+    )
     .map((p) => ({
       id: `deliv-${p.id}`,
       text: p.text,
@@ -260,18 +276,32 @@ export function generateDeliverables(
 export function generateBrief(
   projectType: string,
   points: Point[],
-  subFields: Record<SubFieldKey, SubFieldState>,
+  subFields: Partial<Record<SubFieldKey, SubFieldState>>,
   checklistApprovals: Partial<Record<ChecklistId, ChecklistApprovalRecord>> = {},
+  category: ProjectCategory = "website",
+  blockedChecklistIds: Set<ChecklistId> = new Set(),
 ): { text: string; fields: BriefField[] } {
   const activePoints = points.filter((p) => p.reviewStatus !== "rejected");
   const contextFacts = activePoints.filter((p) => p.kind === "context_fact" && p.quoteVerified);
-  const requirements = activePoints.filter((p) => p.kind === "requirement" && p.quoteVerified);
-
-  const hasOrdering = requirements.some((p) =>
-    /order|booking|donate|donation|checkout/i.test(`${p.text} ${p.quote}`),
+  const requirements = activePoints.filter(
+    (p) =>
+      p.kind === "requirement" &&
+      p.quoteVerified &&
+      !(p.checklistId && blockedChecklistIds.has(p.checklistId)),
   );
 
-  const fields = buildBriefFields(subFields, points, checklistApprovals).map((f) => {
+  const hasOrdering =
+    category === "website" &&
+    requirements.some((p) => /order|booking|donate|donation|checkout/i.test(`${p.text} ${p.quote}`));
+
+  const fields = buildBriefFields(subFields, points, checklistApprovals, category).map((f) => {
+    if (f.checklistId && blockedChecklistIds.has(f.checklistId)) {
+      return {
+        ...f,
+        value: "Conflict — needs clarification",
+        isConfirmed: false,
+      };
+    }
     if (f.key === "online_ordering" && hasOrdering) {
       const match = requirements.find((p) =>
         /order|booking|donate|donation|checkout/i.test(`${p.text} ${p.quote}`),
@@ -285,7 +315,8 @@ export function generateBrief(
     return f;
   });
 
-  const reviewedCount = activePoints.filter((p) => p.reviewStatus === "approved").length +
+  const reviewedCount =
+    activePoints.filter((p) => p.reviewStatus === "approved").length +
     points.filter((p) => p.reviewStatus === "rejected").length;
   const totalCount = points.length;
 
@@ -293,7 +324,7 @@ export function generateBrief(
     "# Project Brief",
     "",
     `## Project`,
-    `Type: ${projectType || "Website"}`,
+    `Type: ${projectType || CATEGORY_LABELS[category]}`,
     "",
     `## Context`,
     ...(contextFacts.length > 0
@@ -348,7 +379,6 @@ function upsertBulletInSection(
   const next = [...lines];
   const bodySlice = next.slice(range.start + 1, range.end);
 
-  // Replace existing line for this exact point if present
   const existingIdx = bodySlice.findIndex((line) => {
     const trimmed = line.trim();
     if (!trimmed.startsWith("-")) return false;
@@ -359,19 +389,16 @@ function upsertBulletInSection(
     return next;
   }
 
-  // Avoid duplicate identical bullet
   if (bodySlice.some((line) => line.trim() === newBullet.trim())) {
     return next;
   }
 
-  // Replace "- To be confirmed" placeholder if it is present in this section
   const tbcIdx = bodySlice.findIndex((line) => /^-\s+to be confirmed\s*$/i.test(line.trim()));
   if (tbcIdx !== -1) {
     next[range.start + 1 + tbcIdx] = newBullet;
     return next;
   }
 
-  // Insert right before trailing blank lines inside this section
   let insertAt = range.end;
   while (insertAt > range.start + 1 && next[insertAt - 1].trim() === "") {
     insertAt -= 1;
@@ -382,8 +409,6 @@ function upsertBulletInSection(
 
 /**
  * Synchronizes the Markdown Brief editor with updated confirmed decisions and points.
- * When the user has manually edited the Markdown Brief, only the affected field lines
- * and newly confirmed point bullets are patched so unrelated manual edits are preserved.
  */
 export function syncMarkdownBrief(
   currentText: string,
@@ -401,7 +426,6 @@ export function syncMarkdownBrief(
   let lines = currentText.split("\n");
   const prevFieldMap = new Map(prevFields.map((f) => [f.key, f]));
 
-  // 1. Update changed or newly added key-decision lines inside "## Key decisions"
   for (const field of nextFields) {
     const prev = prevFieldMap.get(field.key);
     const changed = !prev || prev.value !== field.value || prev.isConfirmed !== field.isConfirmed;
@@ -432,7 +456,6 @@ export function syncMarkdownBrief(
     }
   }
 
-  // 2. Add or update confirmed requirement/context bullets without disturbing unrelated lines
   const prevPointMap = new Map(prevPoints.map((p) => [p.id, p]));
   for (const pt of nextPoints) {
     const prev = prevPointMap.get(pt.id);
@@ -448,7 +471,6 @@ export function syncMarkdownBrief(
       );
       lines = upsertBulletInSection(lines, sectionTitle, bullet, matchCandidates);
     } else if (wasConfirmed && !isNowConfirmed) {
-      // Remove line for a point that was rejected/reverted
       const sectionTitle = prev.kind === "context_fact" ? "Context" : "Confirmed requirements";
       const range = findSectionRange(lines, sectionTitle);
       if (range) {
@@ -479,29 +501,80 @@ export function syncMarkdownBrief(
 export function buildAssumptionGuard(
   originalText: string,
   points: Point[],
-  subFields: Record<SubFieldKey, SubFieldState>,
+  subFields: Partial<Record<SubFieldKey, SubFieldState>>,
+  category: ProjectCategory = "website",
 ): AssumptionGuardItem[] {
   const items: AssumptionGuardItem[] = [];
   const lower = originalText.toLowerCase();
 
-  const orderingMentioned =
-    /\border/i.test(lower) ||
-    points.some((p) => p.kind === "requirement" && /\border/i.test(`${p.text} ${p.quote}`));
-  const paymentResolved =
-    subFields.online_payment.state === "confirmed" ||
-    subFields.online_payment.state === "not_required";
-  const fulfilmentResolved = subFields.order_fulfilment.state === "confirmed";
+  if (category === "website") {
+    const orderingMentioned =
+      /\border/i.test(lower) ||
+      points.some((p) => p.kind === "requirement" && /\border/i.test(`${p.text} ${p.quote}`));
+    const paymentResolved = isFieldConfirmed(subFields.online_payment);
+    const fulfilmentResolved = subFields.order_fulfilment?.state === "confirmed";
 
-  if (orderingMentioned && (!paymentResolved || !fulfilmentResolved)) {
-    items.push({
-      id: "guard-ordering",
-      title: "Online ordering without payment or delivery details",
-      message:
-        "'Place orders online' does not mean online payment. Payment, pickup and delivery are still To be confirmed.",
-    });
+    if (orderingMentioned && (!paymentResolved || !fulfilmentResolved)) {
+      items.push({
+        id: "guard-ordering",
+        title: "Online ordering without payment or delivery details",
+        message:
+          "'Place orders online' does not mean online payment. Payment, pickup and delivery are still To be confirmed.",
+      });
+    }
   }
 
-  if (/\b(asap|quickly|soon)\b/i.test(lower) && subFields.deadline.state !== "confirmed") {
+  if (category === "mobile_app") {
+    if (
+      /\b(app|mobile)\b/i.test(lower) &&
+      !isFieldConfirmed(subFields.target_platforms)
+    ) {
+      items.push({
+        id: "guard-platforms",
+        title: "Mobile platforms not assumed",
+        message:
+          "Android, iOS, or cross-platform support is not assumed until explicitly stated.",
+      });
+    }
+    if (
+      /\b(store|publish|launch)\b/i.test(lower) &&
+      !isFieldConfirmed(subFields.store_publishing)
+    ) {
+      items.push({
+        id: "guard-store-accounts",
+        title: "Developer store accounts not assumed",
+        message:
+          "Google Play and Apple Developer account ownership is still To be confirmed.",
+      });
+    }
+  }
+
+  if (category === "ecommerce") {
+    if (
+      /\b(payment|pay|checkout|sell)\b/i.test(lower) &&
+      !isFieldConfirmed(subFields.payment_methods)
+    ) {
+      items.push({
+        id: "guard-ecom-payments",
+        title: "Payment gateway not assumed",
+        message:
+          "Specific payment methods (UPI, card, COD, Razorpay/Stripe) are still To be confirmed.",
+      });
+    }
+    if (
+      /\b(tax|gst|invoice)\b/i.test(lower) &&
+      !isFieldConfirmed(subFields.tax_invoicing)
+    ) {
+      items.push({
+        id: "guard-ecom-tax",
+        title: "Tax and invoicing rules not assumed",
+        message:
+          "GST rates and automated invoicing remain To be confirmed.",
+      });
+    }
+  }
+
+  if (/\b(asap|quickly|soon)\b/i.test(lower) && subFields.deadline?.state !== "confirmed") {
     items.push({
       id: "guard-deadline",
       title: "Urgency without a calendar date",
@@ -511,7 +584,7 @@ export function buildAssumptionGuard(
 
   if (
     /\b(modern|simple|attractive|nice|professional|clean|luxury|premium)\b/i.test(lower) &&
-    subFields.style_reference.state !== "confirmed"
+    subFields.style_reference?.state !== "confirmed"
   ) {
     items.push({
       id: "guard-style",

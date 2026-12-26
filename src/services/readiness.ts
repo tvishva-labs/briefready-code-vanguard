@@ -1,14 +1,22 @@
-import { WEBSITE_CHECKLIST } from "../data/checklist.ts";
-import type { Decision, ReadinessResult } from "../types.ts";
+import { getCategoryTotalWeight } from "../data/checklist.ts";
+import { hasBlockingOpenContradiction } from "./conflicts.ts";
+import type { Decision, ProjectCategory, ProjectIssue, ReadinessResult } from "../types.ts";
 
 /**
  * Deterministic readiness score (0-100):
  * - Confirmed or not_required: 1.0 * weight
  * - Unclear: 0.5 * weight
  * - Missing: 0.0 * weight
+ * Open blocking contradictions prevent a "Ready to start" verdict.
  */
-export function calculateReadiness(decisions: Decision[]): ReadinessResult {
-  const totalWeight = WEBSITE_CHECKLIST.reduce((sum, item) => sum + item.weight, 0);
+export function calculateReadiness(
+  decisions: Decision[],
+  category?: ProjectCategory,
+  issues: ProjectIssue[] = [],
+): ReadinessResult {
+  const totalWeight = category
+    ? getCategoryTotalWeight(category)
+    : decisions.reduce((sum, item) => sum + item.weight, 0);
   let resolvedWeight = 0;
 
   const gaps: Array<{ label: string; weight: number; state: "missing" | "unclear"; penalty: number }> = [];
@@ -25,11 +33,15 @@ export function calculateReadiness(decisions: Decision[]): ReadinessResult {
   }
 
   const score = totalWeight > 0 ? Math.round((100 * resolvedWeight) / totalWeight) : 0;
+  const openBlockingCount = issues.filter(
+    (i) => i.status === "open" && i.type === "contradiction" && i.severity === "blocking",
+  ).length;
+  const hasBlocking = hasBlockingOpenContradiction(issues);
 
   let verdict: ReadinessResult["verdict"];
   if (score < 40) {
     verdict = "Not ready: clarify first";
-  } else if (score < 75) {
+  } else if (score < 75 || hasBlocking) {
     verdict = "Almost: ask the top questions";
   } else {
     verdict = "Ready to start";
@@ -41,10 +53,17 @@ export function calculateReadiness(decisions: Decision[]): ReadinessResult {
     return b.weight - a.weight;
   });
 
-  const reasons =
+  const gapReasons =
     gaps.length > 0
       ? gaps.slice(0, 2).map((g) => `${g.label} ${g.state} (weight ${g.weight})`)
       : ["All checklist decisions are confirmed or marked not required."];
+
+  const reasons = hasBlocking
+    ? [
+        `${openBlockingCount} unresolved contradiction${openBlockingCount === 1 ? "" : "s"} must be resolved before starting`,
+        ...gapReasons.slice(0, 1),
+      ]
+    : gapReasons;
 
   return {
     score,

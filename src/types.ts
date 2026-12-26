@@ -2,7 +2,9 @@ export type PointKind = "requirement" | "context_fact" | "unclear";
 
 export type ReviewStatus = "pending" | "approved" | "rejected";
 
-export type ChecklistId =
+export type ProjectCategory = "website" | "mobile_app" | "ecommerce";
+
+export type WebsiteChecklistId =
   | "budget"
   | "deadline"
   | "pages"
@@ -10,6 +12,33 @@ export type ChecklistId =
   | "content_provider"
   | "style_reference"
   | "hosting_domain";
+
+export type MobileAppChecklistId =
+  | "budget"
+  | "deadline"
+  | "target_platforms"
+  | "core_features"
+  | "user_accounts"
+  | "backend_data"
+  | "payments"
+  | "content_provider"
+  | "style_reference"
+  | "store_publishing";
+
+export type EcommerceChecklistId =
+  | "budget"
+  | "deadline"
+  | "product_catalogue"
+  | "payment_methods"
+  | "shipping_delivery"
+  | "returns_refunds"
+  | "inventory_management"
+  | "tax_invoicing"
+  | "content_provider"
+  | "style_reference"
+  | "hosting_domain";
+
+export type ChecklistId = WebsiteChecklistId | MobileAppChecklistId | EcommerceChecklistId;
 
 export type SubFieldKey =
   | "budget"
@@ -21,7 +50,21 @@ export type SubFieldKey =
   | "product_images"
   | "product_text"
   | "style_reference"
-  | "hosting_domain";
+  | "hosting_domain"
+  // Mobile App subfields
+  | "target_platforms"
+  | "core_features"
+  | "user_accounts"
+  | "backend_data"
+  | "payments"
+  | "store_publishing"
+  // E-commerce subfields
+  | "product_catalogue"
+  | "payment_methods"
+  | "shipping_delivery"
+  | "returns_refunds"
+  | "inventory_management"
+  | "tax_invoicing";
 
 export type DecisionState = "confirmed" | "not_required" | "unclear" | "missing";
 
@@ -53,6 +96,9 @@ export interface Point {
   clarifiedByUser?: boolean;
   clarificationFeedback?: string;
   clarificationLabel?: string;
+  userNote?: string;
+  resolvedByValue?: string;
+  resolvedBySource?: string;
   resolvedAt?: number;
   correctionAttempted?: boolean;
   injectionFlagged?: boolean;
@@ -64,6 +110,7 @@ export interface ChecklistItem {
   weight: number;
   question: string;
   whyItMatters: string;
+  subFields?: Array<{ key: SubFieldKey; label: string }>;
 }
 
 export interface SubFieldState {
@@ -102,6 +149,8 @@ export interface Question {
   question: string;
   whyItMatters: string;
   checklistOrder: number;
+  isConflict?: boolean;
+  issueId?: string;
 }
 
 export interface AgentStep {
@@ -184,15 +233,138 @@ export interface VagueHighlight {
   end: number;
 }
 
+export type IssueType = "contradiction" | "tension" | "dependency" | "changed_decision";
+
+export type IssueSeverity = "blocking" | "warning" | "info";
+
+export type IssueOrigin = "deterministic" | "ai_suggested";
+
+export type DependencyRelation =
+  | "requires"
+  | "depends_on"
+  | "blocks"
+  | "optional_prerequisite"
+  | "conflicts_with";
+
+export type IssueStatus = "open" | "resolved";
+
+export interface IssueEvidenceQuote {
+  quote: string;
+  sourceType: "request" | "reply" | "checklist";
+  sourceId: string;
+  sourceLabel: string;
+  decisionId: ChecklistId;
+  replyNumber?: number;
+}
+
+export interface IssueResolution {
+  choice:
+    | "keep_a"
+    | "keep_b"
+    | "custom"
+    | "dismiss"
+    | "confirm_prerequisite"
+    | "mark_not_required"
+    | "clarify_with_client"
+    | "approve_change"
+    | "keep_previous";
+  resolvedValue?: string;
+  decidedBy: "human";
+  resolvedAt: number;
+}
+
+export interface ProjectIssue {
+  id: string;
+  type: IssueType;
+  severity: IssueSeverity;
+  origin: IssueOrigin;
+  relationType?: DependencyRelation;
+  involvedDecisionIds: ChecklistId[];
+  evidenceQuotes: IssueEvidenceQuote[];
+  plainLanguageExplanation: string;
+  whyItMatters: string;
+  clarificationQuestion: string;
+  status: IssueStatus;
+  resolution?: IssueResolution;
+  labelA?: string;
+  labelB?: string;
+  valueA?: string;
+  valueB?: string;
+  previousValue?: string;
+  proposedValue?: string;
+  targetSubField?: SubFieldKey;
+  targetChecklistId?: ChecklistId;
+  replyNumber?: number;
+  timestamp: number;
+}
+
+export interface RawConflictSuggestion {
+  type: "contradiction" | "tension";
+  decisionA: ChecklistId;
+  decisionB: ChecklistId;
+  quoteA: string;
+  quoteB: string;
+  explanation: string;
+  whyItMatters?: string;
+  clarificationQuestion: string;
+}
+
+export interface RawConflictDetectionResult {
+  suggestions: RawConflictSuggestion[];
+}
+
+export type HistoryEventType =
+  | "requirement_confirmed"
+  | "requirement_edited"
+  | "requirement_rejected"
+  | "client_reply_received"
+  | "conflict_detected"
+  | "conflict_resolved"
+  | "decision_changed"
+  | "category_changed"
+  | "project_saved"
+  | "project_imported";
+
+export interface ProjectHistoryEvent {
+  id?: number;
+  eventType: HistoryEventType;
+  decisionId?: string | null;
+  oldValue?: string | null;
+  newValue?: string | null;
+  sourceQuote?: string | null;
+  sourceLabel?: string | null;
+  createdAt: string;
+}
+
+export interface SavedProjectSummary {
+  id: string;
+  name: string;
+  category: ProjectCategory;
+  readiness: number;
+  schemaVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SavedProjectRecord extends SavedProjectSummary {
+  state: AgentState;
+}
+
 export interface AgentState {
-  status: "idle" | "running" | "complete" | "unsupported" | "error";
+  status: "idle" | "running" | "complete" | "ambiguous" | "unsupported" | "error";
   unsupportedMessage?: string;
   errorMessage?: string;
+  category?: ProjectCategory;
+  detectionConfidence?: "high" | "medium" | "low";
+  detectionSignals?: string[];
+  detectionReason?: string;
+  detectionMixed?: boolean;
+  unsupportedKind?: string;
   projectType: string;
   originalText: string;
   points: Point[];
   decisions: Decision[];
-  subFields: Record<SubFieldKey, SubFieldState>;
+  subFields: Partial<Record<SubFieldKey, SubFieldState>>;
   questions: Question[];
   readiness: ReadinessResult;
   assumptions: AssumptionGuardItem[];
@@ -214,6 +386,10 @@ export interface AgentState {
   totalElapsedMs: number;
   checklistApprovals?: Partial<Record<ChecklistId, ChecklistApprovalRecord>>;
   dismissedChecklistIds?: ChecklistId[];
+  issues?: ProjectIssue[];
+  historyEvents?: ProjectHistoryEvent[];
+  projectId?: string;
+  projectName?: string;
 }
 
 export interface SampleExpectedDecision {
@@ -225,6 +401,7 @@ export interface SampleRequest {
   id: string;
   name: string;
   category: string;
+  projectCategory?: ProjectCategory;
   text: string;
   expected: SampleExpectedDecision[];
   suggestedReply?: string;
@@ -232,6 +409,7 @@ export interface SampleRequest {
   isContradictory?: boolean;
   isMixedLanguage?: boolean;
   savedExtraction?: RawExtractionResult;
+  savedConflicts?: RawConflictSuggestion[];
 }
 
 export interface RawExtractionPoint {
@@ -264,7 +442,16 @@ export interface RawReplyExtractionResult {
 export interface SelfCheckResult {
   id: string;
   name: string;
-  category: "Normalisation" | "Substring" | "Injection" | "Ranker" | "Readiness" | "ProjectType";
+  category:
+    | "Normalisation"
+    | "Substring"
+    | "Injection"
+    | "Ranker"
+    | "Readiness"
+    | "ProjectType"
+    | "Honesty"
+    | "Conflicts"
+    | "Persistence";
   passed: boolean;
   detail: string;
 }

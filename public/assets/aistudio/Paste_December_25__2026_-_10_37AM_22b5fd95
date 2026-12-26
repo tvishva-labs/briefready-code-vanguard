@@ -1,0 +1,1247 @@
+# BRIEFREADY – FINAL ROUND ENHANCEMENT MASTER PROMPT
+## Multi-Domain Intelligence + Conflict Detection + Persistent Project Memory
+
+You are working on my existing project **BriefReady**, an Agentic AI client-intake application built for CodeWarriors India 2026 BuildX, Round 2, by Team Code Vanguard.
+
+Your task is to upgrade the existing application into a more intelligent, reliable, professional project-requirements analysis system.
+
+This is an enhancement of an existing working application, NOT a request to build a new application.
+
+**IMPORTANT: Inspect the existing codebase before making changes. Understand its architecture, services, types, components, UI, and current functionality. Reuse the existing implementation wherever possible.**
+
+Do not unnecessarily rewrite the application.
+
+---
+
+# 1. CORE OBJECTIVE
+
+Implement these four improvements:
+
+1. Codebase cleanup and reliability fixes.
+2. Multi-domain project support.
+3. Conflict and dependency detection.
+4. Persistent project memory and decision history.
+
+The application should support:
+
+- Website projects.
+- Mobile application projects.
+- E-commerce projects.
+
+It should intelligently identify unclear requirements, detect contradictions, identify missing dependencies, preserve client decisions, and maintain project history.
+
+The final result must feel like a professional AI-powered project-intake product, not a basic chatbot.
+
+# 2. NON-NEGOTIABLE ARCHITECTURE RULES
+
+These rules must be followed throughout implementation.
+
+### AI proposes; deterministic TypeScript decides.
+
+Use Gemini for:
+- Extracting candidate requirements.
+- Suggesting possible contradictions.
+- Suggesting explanations and clarification questions.
+- Understanding client replies.
+
+Use plain TypeScript for:
+- Project category detection.
+- Checklist retrieval.
+- Evidence verification.
+- Confirmation status.
+- Conflict rules.
+- Dependency rules.
+- Question ranking.
+- Readiness calculation.
+- Brief generation.
+- Data validation.
+
+Never allow an AI response to independently mark a requirement as confirmed.
+
+### Preserve existing quote verification
+
+The existing `src/services/validator.ts` is a critical part of BriefReady.
+
+A requirement can only be confirmed when its supporting quote is verified against the original request or a recorded client reply.
+
+Preserve:
+- Unicode NFC normalization.
+- Curly quote normalization.
+- Whitespace normalization.
+- Existing case normalization.
+- Contiguous verbatim substring matching.
+- Original source offsets for highlighting.
+- Existing source-to-quote mapping.
+
+Do not introduce fuzzy matching, semantic matching, or invented quotes as a replacement.
+
+Every new requirement, conflict, and AI-suggested evidence pair must be traceable to its actual source.
+
+### Human approval is mandatory
+
+The system must never silently:
+- Confirm an unclear requirement.
+- Resolve a contradiction.
+- Replace an approved client decision.
+- Add an assumption to the final brief.
+
+The human must remain in control.
+
+### Preserve the existing application
+
+Do not break:
+- Existing website checklist IDs and weights.
+- Existing bakery sample.
+- Existing saved samples and zero-AI demo functionality.
+- Multi-turn client clarification.
+- Editable brief.
+- Markdown brief.
+- Deliverables checklist.
+- Readiness score.
+- Ranked clarification questions.
+- Quote highlighting.
+- Test Lab.
+- Existing robot mascot and animations.
+- Existing visual theme and responsive layout.
+
+Do not remove working features unless explicitly required below.
+
+---
+
+# PHASE 0: CODEBASE CLEANUP AND RELIABILITY
+
+First inspect the repository.
+
+Make only verified cleanup changes.
+
+### 0.1 Dependency issue
+
+Inspect `package.json` and `vite.config.ts`.
+
+Check whether the `esbuild` devDependency conflicts with the installed Vite version.
+
+If it causes an installation conflict:
+- Remove or update the conflicting dependency appropriately.
+- Preserve required build dependencies.
+- Verify a fresh `npm install`.
+
+Do not blindly remove a dependency without checking whether the project needs it.
+
+### 0.2 Unused files
+
+Search the complete import graph beginning at `src/main.tsx`.
+
+Check these files before deleting anything:
+
+- `src/components/TracksSection.tsx`
+- `src/components/ScheduleSection.tsx`
+- `src/components/Countdown.tsx`
+- `src/components/SafeImage.tsx`
+- `src/data/hackathonData.ts`
+- Unused images in `src/assets/images/`
+
+Remove only files that are genuinely unused.
+
+Check `vite.config.ts` before removing any asset-copying plugin.
+
+In `public/assets/aistudio/`, preserve `image_77338834.png` if it is used by `RobotMascot3D.tsx`.
+
+### 0.3 Checkpoints
+
+Remove generated `.checkpoints/` files from the application if they are not needed and add `.checkpoints/` to `.gitignore`.
+
+### 0.4 Documentation accuracy
+
+Check:
+- Model name in README against the actual `MODEL` constant in `server.ts`.
+- Retry delay against `RETRY_DELAY_MS` in `src/services/gemini.ts`.
+- All architecture and privacy statements.
+
+Do not change working application behavior just to simplify cleanup.
+
+### 0.5 Verification
+
+Run:
+- `npm install`
+- `npm run lint`
+- `npm run build`
+
+Report every modified and deleted file.
+
+If a command cannot run in the available environment, clearly report that limitation instead of claiming success.
+
+---
+
+# PHASE 1: MULTI-DOMAIN PROJECT SUPPORT
+
+## Objective
+
+Extend BriefReady from website-only detection to three project categories:
+
+1. Website
+2. Mobile App
+3. E-commerce
+
+Keep project detection deterministic. Do not use Gemini for category detection.
+
+## 1.1 Project category model
+
+Use these internal category values:
+
+- `website`
+- `mobile_app`
+- `ecommerce`
+- `ambiguous`
+- `unsupported`
+
+Create or update `src/services/projectType.ts`.
+
+The detection result must include:
+- Decision.
+- Confidence.
+- Score, if appropriate.
+- Matched signals.
+- Human-readable explanation.
+- Unsupported category where applicable.
+- Mixed-category indication where applicable.
+
+Show matched signals to the user so the classification is understandable.
+
+## 1.2 Website checklist
+
+Preserve the existing `WEBSITE_CHECKLIST` exactly.
+
+Do not change its existing:
+- IDs.
+- Weights.
+- Labels.
+- Questions.
+- Subfields.
+- Behavior.
+
+The existing bakery sample must continue to work as a website project.
+
+A small bakery that wants customers to view products and place simple orders should not automatically become an e-commerce project.
+
+Use e-commerce classification when the primary requirement is an actual online selling system with appropriate commerce functionality.
+
+## 1.3 Mobile application checklist
+
+Create a separate mobile application checklist.
+
+Use these decision IDs and weights:
+
+| Decision | Weight |
+|---|---:|
+| budget | 5 |
+| deadline | 5 |
+| target_platforms | 5 |
+| core_features | 5 |
+| user_accounts | 4 |
+| backend_data | 4 |
+| payments | 3 |
+| content_provider | 2 |
+| style_reference | 2 |
+| store_publishing | 2 |
+
+Each item must include:
+- ID.
+- Label.
+- Weight.
+- Clarification question.
+- Why it matters.
+- Relevant subfields.
+
+## 1.4 E-commerce checklist
+
+Create a separate e-commerce checklist.
+
+Use these decision IDs and weights:
+
+| Decision | Weight |
+|---|---:|
+| budget | 5 |
+| deadline | 5 |
+| product_catalogue | 4 |
+| payment_methods | 5 |
+| shipping_delivery | 4 |
+| returns_refunds | 3 |
+| inventory_management | 3 |
+| tax_invoicing | 2 |
+| content_provider | 3 |
+| style_reference | 2 |
+| hosting_domain | 1 |
+
+Each item must include:
+- ID.
+- Label.
+- Weight.
+- Clarification question.
+- Why it matters.
+- Relevant subfields.
+
+## 1.5 Checklist registry
+
+Replace hardcoded website-only checklist references with a registry keyed by category.
+
+For example:
+
+`CHECKLIST_REGISTRY`
+
+The exact implementation should fit the existing architecture.
+
+Update every relevant service to use the selected category's checklist, including:
+
+- `orchestrator.ts`
+- `ranker.ts`
+- `readiness.ts`
+- `fallback.ts`
+- `brief.ts`
+- `gemini.ts`
+- `types.ts`
+- `App.tsx`
+- `server.ts`
+
+Inspect all hardcoded website references, checklist IDs, and total-weight calculations.
+
+Remove assumptions such as a fixed total weight of 24 where the selected checklist has a different total.
+
+Never use a website checklist for a mobile application or e-commerce project.
+
+## 1.6 Secure server-side category handling
+
+The client may submit a category, but the Express server must validate it against a strict allowlist.
+
+The server must select:
+- Checklist IDs.
+- JSON schema enums.
+- Extraction instructions.
+- Category-specific system instructions.
+
+Never trust checklist IDs or system instructions supplied by the browser.
+
+## 1.7 Detection rules
+
+Use deterministic keyword and context rules.
+
+Examples:
+
+Website:
+- Business website.
+- Portfolio.
+- Landing page.
+- Online presence.
+- Company information.
+- Contact page.
+- Blog.
+- Business showcase.
+
+Mobile app:
+- Android application.
+- iOS application.
+- Mobile application.
+- App for customers.
+- Play Store.
+- App Store.
+- Push notifications.
+- Mobile user accounts.
+
+E-commerce:
+- Online store.
+- Shopping cart.
+- Checkout.
+- Payment gateway.
+- Product catalogue with online purchasing.
+- Shopify.
+- WooCommerce.
+- Inventory and order management.
+
+Important distinctions:
+
+- A website with a contact form is still a website.
+- A website displaying products is not automatically e-commerce.
+- A website with actual online purchasing and checkout should be e-commerce.
+- A mobile app with an informational website should be classified according to the primary requested deliverable.
+- A mixed website and mobile app request must be identified as mixed or ambiguous.
+
+Handle negations correctly.
+
+For example:
+- "I don't need an app; I need a website."
+- "Not an e-commerce store, just a product showcase website."
+
+Do not classify using isolated keywords without context.
+
+## 1.8 Ambiguous project handling
+
+Do not immediately reject ambiguous requests.
+
+Display three category choices when the project type cannot be determined confidently.
+
+Allow the user to select:
+- Website.
+- Mobile App.
+- E-commerce.
+
+After selection, continue the existing analysis workflow.
+
+Show the detected category with a Change control.
+
+Changing the category must rerun the appropriate analysis using the correct checklist.
+
+Do not delete existing conversation data or saved history when changing category.
+
+## 1.9 Domain-specific samples
+
+Add:
+- One mobile application sample.
+- One e-commerce sample.
+
+Include saved extraction proposals for zero-AI demonstrations.
+
+Keep all existing samples working.
+
+---
+
+# PHASE 2: CONFLICT AND DEPENDENCY DETECTION
+
+## Objective
+
+Make BriefReady intelligent enough to detect when a client's requirements contradict each other or depend on decisions that have not yet been made.
+
+First, inspect and fix the existing Contradictory sample.
+
+## 2.1 Fix the existing page aggregation bug
+
+The current Contradictory sample has a bug where multiple page requirements overwrite one another.
+
+For example, the system may identify:
+- Shop page.
+- Blog page.
+- Careers page.
+- Gallery page.
+
+But the final Pages field displays only the last value.
+
+Fix this properly.
+
+Requirements:
+- Combine multiple page values instead of overwriting them.
+- Preserve each page's original supporting quote.
+- Preserve individual source evidence.
+- Do not confirm requirements involved in an unresolved contradiction.
+- Ensure the editable brief displays all valid page values.
+- Ensure the Markdown brief displays the same values.
+- Ensure deliverables include all valid confirmed pages.
+- Ensure readiness does not incorrectly indicate that the project is ready.
+
+Do not solve this with a special-case workaround for the sample.
+
+Fix the underlying data aggregation and decision model.
+
+## 2.2 Create a conflict service
+
+Create:
+
+`src/services/conflicts.ts`
+
+Define an Issue model containing:
+
+- `id`
+- `type`
+- `involvedDecisionIds`
+- `evidenceQuotes`
+- `plainLanguageExplanation`
+- `clarificationQuestion`
+- `status`
+- `resolution`
+
+Supported issue types:
+
+- `contradiction`
+- `tension`
+- `dependency`
+- `changed_decision`
+
+Supported statuses:
+
+- `open`
+- `resolved`
+
+A resolution must record the human-selected outcome.
+
+Each evidence quote must contain:
+- Exact quote.
+- Source type.
+- Source identifier or reply number.
+- Relevant decision ID.
+
+## 2.3 Deterministic contradiction rules
+
+Create category-specific rules.
+
+Examples:
+
+Website:
+- One-page website vs multiple required pages.
+- Informational website vs requested online checkout.
+- No user login vs mandatory member-only access.
+
+Mobile application:
+- Android-only vs iOS-only requirements when both are stated as exclusive.
+- Offline-only requirements vs mandatory real-time cloud synchronization.
+- No accounts vs features requiring individual user accounts.
+
+E-commerce:
+- No online payment vs mandatory online checkout.
+- No delivery vs shipping requirement.
+- No inventory tracking vs mandatory automatic stock management.
+
+Cross-domain examples:
+- Very low budget vs premium or large project scope.
+- Extremely short deadline vs extensive deliverables.
+- "No rush" alone must not create a deadline conflict.
+
+Differentiate:
+- Direct contradiction.
+- Potential tension.
+- Missing prerequisite.
+- Scope overlap.
+- Ambiguity.
+- No conflict.
+
+Do not flag every combination as a contradiction.
+
+Use deterministic rules and contextual checks.
+
+## 2.4 Dependency detection
+
+Create dependency rules for each category.
+
+Examples:
+
+Website:
+- Online booking may require a booking workflow and availability management.
+- Customer accounts require authentication.
+- Online ordering requires a defined order process.
+- Online payment requires payment configuration.
+
+Mobile application:
+- User accounts require an authentication method.
+- User accounts generally require backend or identity infrastructure.
+- Push notifications require a notification service and supporting infrastructure.
+- Online payment requires a payment provider.
+- App release requires the relevant developer accounts and publishing arrangements.
+
+E-commerce:
+- Online ordering requires a product catalogue.
+- Checkout requires payment method decisions.
+- Delivery requires shipping or pickup decisions.
+- Online payment requires a refund policy.
+- Inventory automation requires inventory data and management rules.
+- Tax invoicing requires tax and invoice requirements.
+
+Dependencies should have a clear relationship type, such as:
+- `requires`
+- `depends_on`
+- `blocks`
+- `optional_prerequisite`
+- `conflicts_with`
+
+A missing dependency should create a clarification question, not automatically reject the project.
+
+## 2.5 Gemini-assisted conflict suggestions
+
+Add one additional Gemini call for suggesting possible contradictions.
+
+Use the existing Express server proxy and security architecture.
+
+Requirements:
+- New server route.
+- Strict JSON schema.
+- `store: false`.
+- Existing model configuration.
+- Client input treated as untrusted data.
+- No direct API key exposure.
+- No arbitrary tool execution.
+
+Gemini may propose pairs of contradictory requirements and two supporting verbatim quotes.
+
+However, TypeScript must verify BOTH quotes using the existing quote verification system, including `verifyQuoteAcrossSources` if available.
+
+Reject any suggestion when:
+- Either quote is invented.
+- Either quote cannot be matched.
+- The evidence does not support the proposed relationship.
+- The pair does not contain the necessary decision references.
+
+Clearly label accepted Gemini suggestions:
+
+"AI-suggested – Review required"
+
+If Gemini fails or is unavailable, deterministic conflict and dependency rules must still work.
+
+Saved samples must include saved conflict proposals so demonstrations can run without AI calls.
+
+## 2.6 Changed client decisions
+
+When a client reply changes an already confirmed requirement:
+
+Do not silently overwrite the earlier decision.
+
+Create a `changed_decision` issue.
+
+Record:
+- Previous value.
+- New proposed value.
+- Original confirmation evidence.
+- New reply evidence.
+- Source reply number.
+- Timestamp.
+- Resolution status.
+
+Ask the human to approve the change.
+
+After approval:
+- Update the active requirement.
+- Preserve the previous value in history.
+- Update the brief.
+- Update readiness.
+- Update clarification questions.
+- Update deliverables.
+
+## 2.7 Conflict UI
+
+Add a professional panel:
+
+**Conflicts & Dependencies**
+
+Place it above the ranked clarification questions.
+
+Each issue should display:
+- Issue type.
+- Severity or importance.
+- Involved decisions.
+- Both supporting quotes, with original-source highlighting where possible.
+- Plain-language explanation.
+- Why it matters.
+- Suggested clarification question.
+- Current status.
+
+Provide appropriate actions:
+
+- Keep A.
+- Keep B.
+- Enter another value.
+- Dismiss.
+
+For dependencies, provide appropriate actions such as:
+- Confirm prerequisite.
+- Mark not required.
+- Clarify with client.
+
+All actions must update the underlying state, not just the visual component.
+
+## 2.8 Confirmation and readiness rules
+
+An unresolved direct contradiction must:
+
+- Prevent involved values from being treated as confirmed.
+- Mark the affected requirements as Unclear or Conflict.
+- Exclude unresolved values from confirmed-only deliverables.
+- Exclude unresolved values from the final confirmed brief.
+- Keep the issue visible until resolved.
+
+While a blocking contradiction is open, the verdict cannot be "Ready to start".
+
+A dependency that is merely missing should create an appropriate question; do not treat every dependency as a direct contradiction.
+
+Resolved issues must update:
+- Brief.
+- Deliverables.
+- Readiness.
+- Ranked questions.
+- WhatsApp clarification message.
+
+Conflict-related questions must appear before ordinary clarification questions.
+
+## 2.9 Conflict testing
+
+Add self-checks for:
+
+1. Each contradiction rule fires on a positive example.
+2. Each rule stays silent on relevant negative examples.
+3. "No rush" alone does not trigger a deadline conflict.
+4. An invented quote is rejected.
+5. One invalid quote causes an AI-suggested pair to be discarded.
+6. The Contradictory sample identifies:
+   - Pages conflict.
+   - Budget versus style/scope tension.
+   - Deadline conflict.
+7. Multiple page values are preserved.
+8. Unresolved contradictions cannot appear as confirmed.
+9. Resolving an issue updates the brief and readiness.
+10. Changed client decisions preserve the original decision.
+
+---
+
+# PHASE 3: PERSISTENT PROJECT MEMORY AND DECISION HISTORY
+
+## Objective
+
+BriefReady should allow users to save projects, reopen previous projects, and view the history of client decisions.
+
+This must be implemented carefully because the existing application uses in-memory React state.
+
+Do not pretend data is persistent if the deployment environment cannot preserve it.
+
+## 3.1 Inspect deployment before choosing storage
+
+First inspect:
+- Existing Express server.
+- Node.js version.
+- Deployment environment.
+- Filesystem permissions.
+- Whether persistent disk storage is available.
+- Whether the database survives server restart and redeployment.
+
+Prefer SQLite on the existing Express server.
+
+Use:
+- Built-in `node:sqlite` if supported by the actual Node.js runtime.
+- Otherwise `better-sqlite3`, if compatible.
+
+Do not choose a database module without checking runtime compatibility.
+
+Default database path:
+
+`DB_PATH=./data/briefready.db`
+
+Create the data directory and database tables on startup.
+
+Enable foreign keys.
+
+Add `data/` and `*.db` to `.gitignore`.
+
+### CRITICAL DEPLOYMENT WARNING
+
+Some hosted AI Studio environments use ephemeral server storage.
+
+If the database is deleted during server restart or redeployment, SQLite alone cannot guarantee long-term persistence.
+
+Therefore:
+
+1. Identify whether the actual environment provides durable storage.
+2. Test whether the database survives a server restart.
+3. Test whether it survives a redeployment if possible.
+4. If durable storage is unavailable, clearly explain the limitation.
+5. Do not claim that projects are permanently saved.
+6. Keep JSON export and import available as a reliable backup mechanism.
+7. Do not silently add Firebase, Firestore, or an external database.
+
+For this requirement, SQLite is the preferred implementation only where its storage lifecycle is suitable.
+
+## 3.2 Database schema
+
+Create:
+
+`server/db/`
+
+Create a projects table containing:
+
+- `id`
+- `owner_hash`
+- `name`
+- `category`
+- `readiness`
+- `state_json`
+- `schema_version`
+- `created_at`
+- `updated_at`
+
+Create a history table containing:
+
+- `id`
+- `project_id`
+- `event_type`
+- `decision_id`
+- `old_value`
+- `new_value`
+- `source_quote`
+- `source_label`
+- `created_at`
+
+Use a foreign key from history to projects with `ON DELETE CASCADE`.
+
+History must be append-only.
+
+Do not provide an API for editing or deleting individual history records.
+
+Use database transactions for saving project state and related history entries.
+
+Use parameterized SQL queries only.
+
+Validate every input on the server.
+
+## 3.3 Workspace security without login
+
+Do not introduce mandatory user accounts or login.
+
+On first save:
+- Browser generates a cryptographically secure random 128-bit workspace key.
+- Store the key in `localStorage`.
+- Send it through an `X-Workspace-Key` request header.
+- Server computes its SHA-256 hash.
+- Store only the hash in the database.
+
+Every project and history query must be filtered by the workspace hash.
+
+A user must not be able to access, rename, or delete another workspace's project.
+
+Return 404 for inaccessible project IDs to avoid exposing whether another user's project exists.
+
+Additional security:
+- Never log workspace keys.
+- Never expose the stored hash to the frontend.
+- Never include the key in URLs.
+- Use appropriate security headers.
+- Validate request body size.
+- Handle malformed JSON safely.
+- Do not trust project ownership supplied by the client.
+
+Treat the workspace key as a private access credential.
+
+## 3.4 API routes
+
+Implement:
+
+- `GET /api/projects`
+- `POST /api/projects`
+- `GET /api/projects/:id`
+- `PATCH /api/projects/:id`
+- `DELETE /api/projects/:id`
+- `GET /api/projects/:id/history`
+
+Support:
+- Save.
+- Rename.
+- Update.
+- Reopen.
+- Delete.
+- View history.
+
+Use correct status codes and meaningful error messages.
+
+Important:
+
+The existing global `express.json` parser has a 64 KB limit.
+
+Project routes may need a 1 MB parser.
+
+Register route-specific parsing so the global parser does not reject project requests before the project router handles them.
+
+Keep the 64 KB limit for Gemini routes.
+
+Do not unnecessarily increase limits for the entire application.
+
+## 3.5 Full project restoration
+
+Reopening a saved project must restore the complete project state:
+
+- Original client request.
+- Client replies.
+- Selected project category.
+- Extracted points.
+- Decisions.
+- Approvals.
+- Rejections.
+- Dismissed items.
+- Conflicts.
+- Dependency issues.
+- Resolutions.
+- Confirmed requirements.
+- Unclear requirements.
+- Editable brief.
+- Markdown brief.
+- Deliverables.
+- Readiness.
+- Relevant source evidence.
+
+Reopening must require zero Gemini calls.
+
+Use versioned serialization.
+
+Include `schema_version` and implement safe migrations or compatibility handling when the data model changes.
+
+Do not lose older saved projects when new categories or fields are added.
+
+## 3.6 Save and auto-save behavior
+
+Add:
+
+- Save Project button.
+- My Projects section or tab.
+- Project name.
+- Category.
+- Readiness.
+- Last updated.
+- Open.
+- Rename.
+- Delete with confirmation.
+
+Rules:
+- Nothing is saved until the user clicks Save Project.
+- Once saved, changes to that project may be auto-saved.
+- Auto-save must not create duplicate history entries for unchanged state.
+- Show saving, saved, and error states.
+- Avoid losing changes during navigation.
+- Clear Session must not delete saved projects.
+
+## 3.7 Decision history timeline
+
+Create a Decision History panel.
+
+Record:
+- Requirement confirmed.
+- Requirement edited.
+- Requirement rejected.
+- Client reply received.
+- Conflict detected.
+- Conflict resolved.
+- Decision changed.
+- Project category changed.
+
+Each event should show:
+- Event type.
+- Decision.
+- Old value.
+- New value.
+- Supporting quote, where applicable.
+- Source label.
+- Date and time.
+
+The timeline must be chronological and readable.
+
+Do not rewrite previous events when a decision changes.
+
+## 3.8 Backup and restore
+
+Add:
+
+- Export Backup.
+- Import Backup.
+
+Use JSON files.
+
+Import must:
+- Validate the file structure.
+- Validate the project schema.
+- Validate supported category values.
+- Reject malformed or unsafe data.
+- Save imported projects under the current workspace key.
+- Avoid overwriting an existing project without explicit user confirmation.
+
+This is especially important when the deployment environment does not provide durable disk storage.
+
+## 3.9 Privacy information
+
+Update all outdated "Nothing is stored" claims.
+
+Inspect and update:
+- `App.tsx`
+- `HeroShowcase.tsx`
+- `HowItStaysHonestTab.tsx`
+- `README.md`
+
+Use accurate language:
+
+"BriefReady does not save a project until you choose Save Project. Saved projects are stored in the application's database. Storage durability depends on the hosting environment. Export a backup to preserve your work."
+
+Only use stronger persistence claims after verifying the actual deployment behavior.
+
+---
+
+# PHASE 4: UI AND USER EXPERIENCE INTEGRATION
+
+The application must feel like one unified product.
+
+Do not redesign the entire application.
+
+Preserve:
+- Existing color system.
+- Typography.
+- Robot mascot.
+- Robot animations.
+- Scanning animation.
+- Glowing status cards.
+- Agent activity indicator.
+- Existing responsive layout.
+
+Integrate the new features naturally.
+
+Add:
+- Project category indicator and Change control.
+- Category-specific checklist display.
+- Conflicts & Dependencies panel.
+- Save Project button.
+- My Projects section.
+- Decision History timeline.
+- Export Backup and Import Backup.
+
+Ensure:
+- No duplicate panels.
+- No overlapping elements.
+- No broken mobile layout.
+- No excessive loading animations.
+- No unnecessary AI calls.
+- No loss of existing UI functionality.
+
+Use clear status labels:
+
+- Confirmed.
+- Unclear.
+- Missing.
+- Conflict.
+- Resolved.
+- AI-suggested – Review required.
+
+All controls must be functional and connected to application state.
+
+Do not create decorative buttons that do nothing.
+
+---
+
+# PHASE 5: FINAL INTEGRATION AND REGRESSION TESTING
+
+After implementing all phases, perform a full application audit.
+
+## 5.1 Existing functionality
+
+Verify:
+- Website detection.
+- Existing bakery sample.
+- Original quote verification.
+- Original quote highlighting.
+- Confirmed requirements.
+- Missing requirements.
+- Unclear requirements.
+- Editable brief.
+- Markdown brief.
+- Deliverables.
+- Readiness scoring.
+- Ranked questions.
+- Client reply loop.
+- Test Lab.
+- Fallback behavior.
+
+## 5.2 New functionality
+
+Verify:
+- Website category detection.
+- Mobile app category detection.
+- E-commerce category detection.
+- Ambiguous category selection.
+- Category switching.
+- Category-specific checklists.
+- Multiple page aggregation.
+- Conflict detection.
+- Dependency detection.
+- AI-suggested conflict verification.
+- Changed decision tracking.
+- Conflict resolution.
+- Readiness updates.
+- Saved projects.
+- Project reopening.
+- Decision history.
+- Workspace isolation.
+- Project deletion and history cascade.
+- JSON export.
+- JSON import.
+
+## 5.3 Important test cases
+
+Test these example client requests:
+
+**Website:**
+
+"I run a bakery and need a website where customers can view our cakes, see prices, check our opening hours and contact us. I have a limited budget and want it ready next month."
+
+Expected: Website.
+
+**Mobile app:**
+
+"I want to build an Android and iOS application for my fitness business. Customers should create accounts, track their progress and receive push notifications."
+
+Expected: Mobile App.
+
+**E-commerce:**
+
+"I want an online store where customers can browse products, add them to a shopping cart, pay online, track orders and receive delivery."
+
+Expected: E-commerce.
+
+**Ambiguous:**
+
+"I want to take my business to the next level digitally."
+
+Expected: Ask the user which project category they want.
+
+**Negation:**
+
+"I don't need a mobile app. I only want a website for my restaurant."
+
+Expected: Website.
+
+**Potential contradiction:**
+
+"I want a complete premium e-commerce platform with inventory management, customer accounts and advanced payment features, but my budget is extremely limited and I need it immediately."
+
+Expected: Identify potential scope, budget and deadline tensions. Do not invent an exact contradiction unless the evidence supports it.
+
+**Page contradiction:**
+
+"I want a one-page website, but I also need separate shop, blog, careers and gallery pages."
+
+Expected: Detect the page conflict and preserve all page requirements as evidence.
+
+**Dependency:**
+
+"I want customers to pay online and receive refunds, but I haven't decided how payments or refunds should work."
+
+Expected: Identify the payment and refund decisions as unresolved dependencies or missing decisions.
+
+**Changed decision:**
+
+Original request: "The app should support Android only."
+
+Client reply: "Actually, I want both Android and iOS."
+
+Expected: Record the changed decision and request human approval.
+
+## 5.4 Test Lab
+
+Update Test Lab to include:
+- All three project categories.
+- Negation cases.
+- Ambiguous requests.
+- Contradiction cases.
+- Dependency cases.
+- Invalid quote cases.
+- Changed decision cases.
+- Multiple page aggregation.
+- Existing regression cases.
+
+Saved demos must continue working without Gemini calls.
+
+Do not change expected test results just to make tests pass.
+
+Only update expected results when the intended new behavior justifies the change, and document each change.
+
+---
+
+# PHASE 6: README AND DOCUMENTATION
+
+Update the GitHub README professionally.
+
+Include:
+
+1. Project introduction.
+2. Problem statement.
+3. Solution.
+4. Key features.
+5. Agentic AI architecture.
+6. Multi-domain support.
+7. Conflict and dependency detection.
+8. Persistent project memory.
+9. Technology stack.
+10. Architecture and workflow.
+11. Security and evidence verification.
+12. Setup instructions.
+13. Environment variables.
+14. Testing instructions.
+15. Known limitations.
+16. Storage and backup behavior.
+
+Update `HowItStaysHonestTab.tsx` to explain:
+- AI proposes; TypeScript verifies.
+- Verbatim evidence is required.
+- Unresolved contradictions cannot be confirmed.
+- Human approval controls final decisions.
+- Project storage behavior and its hosting limitations.
+
+Remove outdated statements that no longer match the implementation.
+
+---
+
+# IMPLEMENTATION RULES
+
+Follow these instructions strictly.
+
+1. Inspect the complete existing codebase before changing files.
+2. Implement one phase at a time, in this order: Phase 0, Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, Phase 6.
+3. Do not skip a phase.
+4. Do not implement all phases in one uncontrolled rewrite.
+5. After each phase, run available checks and regression tests.
+6. Fix errors before proceeding.
+7. Preserve existing architecture unless a change is necessary.
+8. Reuse existing components and services.
+9. Avoid unnecessary dependencies.
+10. Never expose API keys or workspace credentials.
+11. Never invent verified evidence.
+12. Never claim tests passed unless they actually ran.
+13. Do not silently remove existing functionality.
+14. Do not create fake persistence.
+15. Do not introduce unnecessary external services.
+16. Keep code readable, modular, typed and maintainable.
+
+If a requirement cannot be implemented because of an environment limitation, explain it clearly and provide the safest working alternative.
+
+# REQUIRED FINAL REPORT
+
+After implementation, provide a clear report with:
+
+### 1. Features implemented
+List all completed improvements.
+
+### 2. Files modified
+List every modified file and the reason.
+
+### 3. Files created
+List all new files.
+
+### 4. Files deleted
+List every deleted file and why it was safe to remove.
+
+### 5. Database and security
+Explain:
+- Which SQLite implementation was selected.
+- Database location.
+- Workspace-key handling.
+- Data isolation.
+- Whether storage survives server restart.
+- Whether storage survives redeployment.
+- Any hosting limitations.
+
+### 6. Tests
+Report actual results for:
+- Install.
+- Lint.
+- Build.
+- Test Lab.
+- Existing samples.
+- New domain samples.
+- Conflict tests.
+- Persistence tests.
+- Security tests.
+
+Clearly separate passed, failed and not run.
+
+### 7. Known limitations
+List anything incomplete or dependent on the hosting environment.
+
+### 8. GitHub readiness
+Confirm whether the project is ready to commit and push, and mention any environment variables or deployment configuration still required.
+
+**FINAL GOAL:**
+
+Transform BriefReady into a reliable, evidence-based, multi-domain AI project-intake agent that can understand client requirements, identify contradictions, discover dependencies, preserve decisions, and maintain project history — while keeping the human in control and preserving the application's existing strengths.

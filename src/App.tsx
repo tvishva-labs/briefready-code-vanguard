@@ -3,9 +3,10 @@ import {
   AlertTriangle,
   Archive,
   ArrowRight,
+  CheckCircle2,
   Clock,
   Loader2,
-  ShieldAlert,
+  Save,
   ShieldCheck,
 } from "lucide-react";
 import { AgentActivityPanel } from "./components/AgentActivityPanel.tsx";
@@ -16,31 +17,76 @@ import { AnalysisSkeleton } from "./components/AnalysisSkeleton.tsx";
 import { AssumptionGuardPanel } from "./components/AssumptionGuardPanel.tsx";
 import { BriefAndDeliverables } from "./components/BriefAndDeliverables.tsx";
 import { ClientReplyPanel } from "./components/ClientReplyPanel.tsx";
+import { ConflictsPanel } from "./components/ConflictsPanel.tsx";
+import { DecisionHistoryPanel } from "./components/DecisionHistoryPanel.tsx";
+import { GuestLimitModal, type GuestLimitModalReason } from "./components/GuestLimitModal.tsx";
 import { Header, type AppTab } from "./components/Header.tsx";
 import { HeroShowcase } from "./components/HeroShowcase.tsx";
 import { HowItStaysHonestTab } from "./components/HowItStaysHonestTab.tsx";
+import { LoginPage } from "./components/LoginPage.tsx";
+import { MyProjectsPanel } from "./components/MyProjectsPanel.tsx";
 import { OriginalRequestPanel } from "./components/OriginalRequestPanel.tsx";
 import { PointCardsSection } from "./components/PointCardsSection.tsx";
 import { RankedQuestionsPanel } from "./components/RankedQuestionsPanel.tsx";
 import { ReadinessCard } from "./components/ReadinessCard.tsx";
 import { RobotMascot3D, type RobotMood } from "./components/RobotMascot3D.tsx";
 import { TestLabTab } from "./components/TestLabTab.tsx";
+import { useAuth } from "./context/AuthContext.tsx";
+import { CATEGORY_LABELS } from "./data/checklist.ts";
 import { SAMPLE_REQUESTS } from "./data/samples.ts";
-import { getAiCallCount, subscribeAiCallCount } from "./services/gemini.ts";
 import {
+  GeminiServiceError,
+  getAiCallCount,
+  subscribeAiCallCount,
+  subscribeGuestUsage,
+} from "./services/gemini.ts";
+import {
+  applyReplyExtraction,
+  clearAnalysisCache,
+  isUnclearPointResolved,
   recalculateState,
+  resolveProjectIssue,
   resolveUnclearPoint,
   runAnalysis,
   runAnalysisFromSavedExtraction,
   updateChecklistDecision,
   updateFromReply,
 } from "./services/orchestrator.ts";
-import type { AgentState, AgentStep, ChecklistId, ReviewStatus } from "./types.ts";
+import {
+  claimGuestProjects,
+  computeProjectStateSignature,
+  createSavedProject,
+  fetchGuestUsage,
+  fetchProjectHistory,
+  fetchSavedProject,
+  fetchStorageInfo,
+  hasStoredWorkspaceKey,
+  listSavedProjects,
+  type StorageInfo,
+  updateSavedProject,
+} from "./services/projectsApi.ts";
+import type {
+  AgentState,
+  AgentStep,
+  ChecklistId,
+  IssueResolution,
+  ProjectCategory,
+  ReviewStatus,
+  SavedProjectSummary,
+} from "./types.ts";
 
 const MAX_REQUEST_CHARS = 3000;
 const LIVE_COOLDOWN_SECONDS = 10;
 
 export default function App() {
+  const {
+    mode: authMode,
+    user,
+    isGuest,
+    leaveGuestMode,
+    signOutUser,
+    registerBoundaryListener,
+  } = useAuth();
   const [activeTab, setActiveTab] = useState<AppTab>("analyse");
   const [requestText, setRequestText] = useState("");
   const [selectedSampleId, setSelectedSampleId] = useState("");
@@ -59,6 +105,18 @@ export default function App() {
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const [pulseKey, setPulseKey] = useState(0);
   const [hoveredGroup, setHoveredGroup] = useState<"confirmed" | "unclear" | "missing" | null>(null);
+
+  // Phase 3: Persistent project memory state (never saves until user clicks Save Project)
+  const [savedProjects, setSavedProjects] = useState<SavedProjectSummary[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsError, setProjectsError] = useState<string | undefined>(undefined);
+  const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveError, setSaveError] = useState<string | undefined>(undefined);
+  const [projectNameDraft, setProjectNameDraft] = useState("");
+  const lastSavedSigRef = useRef<string | null>(null);
+  const lastSavedHistCountRef = useRef<number>(0);
+
   const inputSectionRef = useRef<HTMLElement | null>(null);
   const replySectionRef = useRef<HTMLDivElement | null>(null);
   const inFlightRef = useRef(false);
@@ -66,7 +124,96 @@ export default function App() {
   const rateLimitTimerRef = useRef<number | null>(null);
   const rateLimitResolveRef = useRef<(() => void) | null>(null);
 
+  const [guestUsage, setGuestUsage] = useState<{ used: number; limit: number; remaining: number }>({
+    used: 0,
+    limit: 3,
+    remaining: 3,
+  });
+  const [guestModalOpen, setGuestModalOpen] = useState(false);
+  const [guestModalReason, setGuestModalReason] = useState<GuestLimitModalReason>("limit");
+
   useEffect(() => subscribeAiCallCount(setAiCallCount), []);
+  useEffect(() => subscribeGuestUsage(setGuestUsage), []);
+
+  const refreshGuestUsage = useCallback(async () => {
+    if (authMode !== "guest") return;
+    try {
+      const info = await fetchGuestUsage();
+      if (!info.unlimited && typeof info.remaining === "number") {
+        setGuestUsage({ used: info.used, limit: info.limit, remaining: info.remaining });
+      }
+    } catch {
+      // Keep last known count on transient read failure; server still enforces the hard limit.
+    }
+  }, [authMode]);
+
+  const refreshProjects = useCallback(async () => {
+    if (authMode !== "user" && authMode !== "guest") return;
+    setProjectsLoading(true);
+    setProjectsError(undefined);
+    try {
+      const [list, info] = await Promise.all([
+        listSavedProjects(),
+        fetchStorageInfo().catch(() => null),
+      ]);
+      setSavedProjects(list);
+      if (info) setStorageInfo(info);
+    } catch (err) {
+      setProjectsError(err instanceof Error ? err.message : "Could not load saved projects.");
+    } finally {
+      setProjectsLoading(false);
+    }
+  }, [authMode]);
+
+  useEffect(() => {
+    if (authMode === "user") {
+      setGuestModalOpen(false);
+      // Move any saved guest projects from this browser into the signed-in account, then refresh list.
+      if (hasStoredWorkspaceKey()) {
+        void claimGuestProjects()
+          .catch(() => 0)
+          .finally(() => {
+            void refreshProjects();
+          });
+      } else {
+        void refreshProjects();
+      }
+    } else if (authMode === "guest") {
+      void refreshProjects();
+      void refreshGuestUsage();
+    }
+  }, [authMode, refreshProjects, refreshGuestUsage]);
+
+  // Auto-save ONLY after a project has been explicitly saved once; skip unchanged state.
+  useEffect(() => {
+    if (!agentState || agentState.status !== "complete" || !agentState.projectId) return;
+    const sig = computeProjectStateSignature(agentState);
+    if (sig === lastSavedSigRef.current) return;
+
+    const timer = window.setTimeout(async () => {
+      const allHist = agentState.historyEvents ?? [];
+      const newEvents = allHist.slice(lastSavedHistCountRef.current);
+      setSaveStatus("saving");
+      setSaveError(undefined);
+      try {
+        await updateSavedProject(agentState.projectId!, {
+          category: agentState.category ?? "website",
+          readiness: agentState.readiness.score,
+          state: agentState,
+          historyEvents: newEvents.length > 0 ? newEvents : undefined,
+        });
+        lastSavedSigRef.current = sig;
+        lastSavedHistCountRef.current = allHist.length;
+        setSaveStatus("saved");
+        void refreshProjects();
+      } catch (err) {
+        setSaveStatus("error");
+        setSaveError(err instanceof Error ? err.message : "Auto-save failed.");
+      }
+    }, 900);
+
+    return () => window.clearTimeout(timer);
+  }, [agentState, refreshProjects]);
 
   useEffect(() => {
     return () => {
@@ -155,9 +302,23 @@ export default function App() {
     cooldownRemaining > 0 ||
     Boolean(rateLimitInfo && rateLimitInfo.remaining > 0);
 
-  const runAnalysisForText = async (textToRun: string) => {
-    if (!textToRun.trim() || inFlightRef.current || isAnalysing || cooldownRemaining > 0) return;
+  const openGuestLimitPopup = useCallback((reason: GuestLimitModalReason = "limit") => {
+    setGuestModalReason(reason);
+    setGuestModalOpen(true);
+  }, []);
+
+  const runAnalysisForText = async (
+    textToRun: string,
+    overrideCategory?: ProjectCategory,
+  ) => {
+    if (!textToRun.trim() || inFlightRef.current || isAnalysing) return;
+    if (!overrideCategory && cooldownRemaining > 0) return;
     if (rateLimitInfo && rateLimitInfo.remaining > 0) return;
+
+    if (isGuest && guestUsage.remaining <= 0) {
+      openGuestLimitPopup("limit");
+      return;
+    }
 
     inFlightRef.current = true;
     setIsAnalysing(true);
@@ -169,7 +330,7 @@ export default function App() {
     try {
       const result = await runAnalysis(
         textToRun,
-        { simulateFailure },
+        { simulateFailure, category: overrideCategory },
         {
           onStep: (step) => {
             setLiveSteps((prev) => [...prev, step]);
@@ -183,6 +344,14 @@ export default function App() {
       if (madeLiveCall && result.dataSource === "live") {
         startCooldown(LIVE_COOLDOWN_SECONDS);
       }
+    } catch (err) {
+      if (err instanceof GeminiServiceError && err.code === "GUEST_LIMIT") {
+        setGuestUsage((prev) => ({ used: prev.limit, limit: prev.limit, remaining: 0 }));
+        openGuestLimitPopup("limit");
+        void refreshGuestUsage();
+        return;
+      }
+      throw err;
     } finally {
       inFlightRef.current = false;
       setIsAnalysing(false);
@@ -206,16 +375,118 @@ export default function App() {
             setLiveSteps((prev) => [...prev, step]);
           },
         },
+        selectedSample.projectCategory,
+        selectedSample.savedConflicts,
       );
       setAgentState(result);
+      setSaveStatus("idle");
+      lastSavedSigRef.current = null;
+      lastSavedHistCountRef.current = 0;
     } finally {
       inFlightRef.current = false;
       setIsAnalysing(false);
     }
   };
 
+  const handleSaveProject = async () => {
+    if (!agentState || agentState.status !== "complete") return;
+    const category = agentState.category ?? "website";
+    const fallbackName = `${CATEGORY_LABELS[category]}: ${agentState.originalText.slice(0, 42).trim()}`;
+    const name = (projectNameDraft.trim() || agentState.projectName || fallbackName).slice(0, 120);
+    setSaveStatus("saving");
+    setSaveError(undefined);
+    try {
+      if (agentState.projectId) {
+        const allHist = agentState.historyEvents ?? [];
+        const newEvents = allHist.slice(lastSavedHistCountRef.current);
+        await updateSavedProject(agentState.projectId, {
+          name,
+          category,
+          readiness: agentState.readiness.score,
+          state: { ...agentState, projectName: name },
+          historyEvents: newEvents.length > 0 ? newEvents : undefined,
+        });
+        const sig = computeProjectStateSignature({ ...agentState, projectName: name });
+        lastSavedSigRef.current = sig;
+        lastSavedHistCountRef.current = allHist.length;
+        setAgentState((prev) => (prev ? { ...prev, projectName: name } : prev));
+      } else {
+        const created = await createSavedProject({
+          name,
+          category,
+          readiness: agentState.readiness.score,
+          state: { ...agentState, projectName: name },
+          historyEvents: [
+            ...(agentState.historyEvents ?? []),
+            {
+              eventType: "project_saved",
+              newValue: name,
+              sourceLabel: "Workspace",
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        });
+        const savedState: AgentState = {
+          ...agentState,
+          projectId: created.id,
+          projectName: created.name,
+        };
+        setAgentState(savedState);
+        setProjectNameDraft(created.name);
+        lastSavedSigRef.current = computeProjectStateSignature(savedState);
+        lastSavedHistCountRef.current = (savedState.historyEvents ?? []).length;
+      }
+      setSaveStatus("saved");
+      await refreshProjects();
+    } catch (err) {
+      setSaveStatus("error");
+      setSaveError(err instanceof Error ? err.message : "Could not save project.");
+    }
+  };
+
+  const handleOpenSavedProject = async (id: string) => {
+    setProjectsError(undefined);
+    try {
+      const [record, history] = await Promise.all([
+        fetchSavedProject(id),
+        fetchProjectHistory(id),
+      ]);
+      const restored: AgentState = {
+        ...record.state,
+        category: record.category,
+        projectId: record.id,
+        projectName: record.name,
+        historyEvents: history.length > 0 ? history : (record.state.historyEvents ?? []),
+      };
+      setRequestText(restored.originalText || "");
+      setSelectedSampleId("");
+      setAgentState(restored);
+      setProjectNameDraft(record.name);
+      lastSavedSigRef.current = computeProjectStateSignature(restored);
+      lastSavedHistCountRef.current = (restored.historyEvents ?? []).length;
+      setSaveStatus("saved");
+      setActiveTab("analyse");
+    } catch (err) {
+      setProjectsError(err instanceof Error ? err.message : "Failed to open project.");
+    }
+  };
+
+  const handleResolveIssue = (
+    issueId: string,
+    action: IssueResolution["choice"],
+    customValue?: string,
+  ) => {
+    setAgentState((prev) => (prev ? resolveProjectIssue(prev, issueId, action, customValue) : prev));
+  };
+
   const handleAnalyse = async () => {
     await runAnalysisForText(requestText);
+  };
+
+  const handleSelectCategory = async (category: ProjectCategory) => {
+    const sourceText = agentState?.originalText || requestText;
+    if (!sourceText.trim()) return;
+    await runAnalysisForText(sourceText, category);
   };
 
   const handleTryBakerySample = () => {
@@ -249,7 +520,114 @@ export default function App() {
     setPulseKey(0);
     setIsAnalysing(false);
     setIsUpdatingReply(false);
+    setSaveStatus("idle");
+    setSaveError(undefined);
+    setProjectNameDraft("");
+    lastSavedSigRef.current = null;
+    lastSavedHistCountRef.current = 0;
     inFlightRef.current = false;
+  };
+
+  // Clear in-memory project state and analysis cache on sign-out, account switch, or leaving guest mode.
+  // When upgrading directly from guest -> signed-in account, keep the current request text and results on screen.
+  useEffect(() => {
+    return registerBoundaryListener(({ prev, next }) => {
+      if (prev === "guest" && next.startsWith("user:")) {
+        setGuestModalOpen(false);
+        return;
+      }
+      clearAnalysisCache();
+      setRequestText("");
+      setSelectedSampleId("");
+      setAgentState(null);
+      setLiveSteps([]);
+      setReplyError(undefined);
+      setSelectedPointId(null);
+      setHoveredGroup(null);
+      setPulseKey(0);
+      setIsAnalysing(false);
+      setIsUpdatingReply(false);
+      setSavedProjects([]);
+      setProjectsError(undefined);
+      setSaveStatus("idle");
+      setSaveError(undefined);
+      setProjectNameDraft("");
+      setActiveTab("analyse");
+      setGuestModalOpen(false);
+      lastSavedSigRef.current = null;
+      lastSavedHistCountRef.current = 0;
+      inFlightRef.current = false;
+    });
+  }, [registerBoundaryListener]);
+
+  const handleLoadDemoProject = async () => {
+    const bakery = SAMPLE_REQUESTS.find((s) => s.id === "bakery");
+    if (!bakery?.savedExtraction) return;
+    setProjectsError(undefined);
+    try {
+      const baseState = await runAnalysisFromSavedExtraction(
+        bakery.text,
+        bakery.savedExtraction,
+        {},
+        "website",
+      );
+      const replyText = "Budget is around 15,000 rupees and store pickup is enough.";
+      const withReply = applyReplyExtraction(
+        baseState,
+        replyText,
+        {
+          decisions: [
+            {
+              checklistId: "budget",
+              subField: "budget",
+              value: "Around 15,000 rupees",
+              state: "confirmed",
+              quote: "around 15,000 rupees",
+            },
+            {
+              checklistId: "order_fulfilment_payment",
+              subField: "order_fulfilment",
+              value: "Store pickup",
+              state: "confirmed",
+              quote: "store pickup is enough",
+            },
+          ],
+        },
+        1,
+      );
+      const demoName = "Demo Bakery Website";
+      const created = await createSavedProject({
+        name: demoName,
+        category: "website",
+        readiness: withReply.readiness.score,
+        state: withReply,
+        historyEvents: [
+          {
+            eventType: "project_saved",
+            newValue: demoName,
+            sourceLabel: "Guest demo",
+            createdAt: new Date().toISOString(),
+          },
+          ...(withReply.historyEvents ?? []),
+        ],
+      });
+      const hydrated: AgentState = {
+        ...withReply,
+        projectId: created.id,
+        projectName: created.name,
+      };
+      setRequestText(hydrated.originalText);
+      setSelectedSampleId("bakery");
+      setAgentState(hydrated);
+      setProjectNameDraft(created.name);
+      lastSavedSigRef.current = computeProjectStateSignature(hydrated);
+      lastSavedHistCountRef.current = (hydrated.historyEvents ?? []).length;
+      setSaveStatus("saved");
+      setActiveTab("analyse");
+      await refreshProjects();
+    } catch (err) {
+      setProjectsError(err instanceof Error ? err.message : "Could not load demo project.");
+    }
   };
 
   const handleUpdatePointReview = (pointId: string, status: ReviewStatus) => {
@@ -301,10 +679,18 @@ export default function App() {
     });
   };
 
-  const handleEditDecisionNote = (checklistId: ChecklistId, newText: string) => {
+  const handleEditDecisionNote = (
+    checklistId: ChecklistId,
+    newText: string,
+    evidenceQuote?: string,
+  ) => {
     setAgentState((prev) => {
       if (!prev) return prev;
-      return updateChecklistDecision(prev, checklistId, { action: "edit", value: newText }).nextState;
+      return updateChecklistDecision(prev, checklistId, {
+        action: "edit",
+        value: newText,
+        evidenceQuote,
+      }).nextState;
     });
   };
 
@@ -363,7 +749,12 @@ export default function App() {
     if (hoveredGroup === "confirmed") return "happy";
     if (agentState?.status === "complete") {
       const missingCount = agentState.decisions.filter((d) => d.state === "missing").length;
-      const unclearCount = agentState.points.filter((p) => p.kind === "unclear" && p.reviewStatus !== "rejected").length;
+      const unclearCount = agentState.points.filter(
+        (p) =>
+          p.kind === "unclear" &&
+          p.reviewStatus !== "rejected" &&
+          !isUnclearPointResolved(p, agentState.decisions).resolved,
+      ).length;
       if (agentState.readiness.score >= 75) return "happy";
       if (unclearCount > 0 && missingCount === 0) return "thinking";
       if (missingCount > 0) return "pointing";
@@ -395,6 +786,24 @@ export default function App() {
   const displayedSteps = isAnalysing ? liveSteps : agentState?.steps ?? [];
   const hasSession = Boolean(requestText || agentState);
 
+  if (authMode === "loading") {
+    return (
+      <div className="relative min-h-screen flex flex-col items-center justify-center bg-[#030817] text-[#F4F7FF]">
+        <AmbientBackdrop />
+        <div className="relative z-10 flex flex-col items-center gap-3">
+          <Loader2 className="h-7 w-7 animate-spin text-[#00F5D4]" aria-hidden="true" />
+          <p className="text-sm text-[#B8C4E0]">Loading BriefReady…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (authMode === "login") {
+    return <LoginPage />;
+  }
+
+  const userLabel = user?.displayName?.trim() || user?.email || null;
+
   return (
     <div className="briefready-canvas relative min-h-screen flex flex-col text-[#F6F9FF]">
       <AmbientBackdrop />
@@ -405,6 +814,10 @@ export default function App() {
           onTabChange={setActiveTab}
           onClearSession={handleClearSession}
           hasSession={hasSession}
+          isGuest={isGuest}
+          userLabel={userLabel}
+          onSignOut={() => void signOutUser()}
+          onBackToLogin={leaveGuestMode}
         />
 
         <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
@@ -524,6 +937,22 @@ export default function App() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2.5">
+                        {isGuest && (
+                          <span
+                            role="status"
+                            aria-live="polite"
+                            className={`text-xs font-medium tabular-nums whitespace-nowrap ${
+                              guestUsage.remaining <= 0
+                                ? "text-[#FDA4AF]"
+                                : guestUsage.remaining === 1
+                                  ? "text-[#FDE68A]"
+                                  : "text-[#7CFFE9]"
+                            }`}
+                          >
+                            Free analyses left: {guestUsage.remaining} of {guestUsage.limit}
+                          </span>
+                        )}
+
                         {hasSavedResultForCurrentText && (
                           <button
                             type="button"
@@ -581,7 +1010,7 @@ export default function App() {
                     </div>
 
                     <p className="text-[11px] text-[#94A8CE] border-t border-white/10 pt-3">
-                      Privacy note: Your request text is sent to Google&apos;s Gemini API for analysis. Nothing is stored by this app.
+                      Privacy note: Request text is sent to Google&apos;s Gemini API for analysis. BriefReady does not save a project until you choose Save Project. Saved projects are stored in SQLite; export a backup to preserve your work.
                     </p>
                   </div>
 
@@ -666,31 +1095,47 @@ export default function App() {
                 </div>
               )}
 
-              {/* Prompt injection banner */}
-              {agentState?.injectionDetected && (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-[#F43F5E]/60 bg-[#F43F5E]/15 px-4 py-3 flex items-start gap-2.5 text-sm text-[#FECDD3] animate-card-in shadow-[0_0_24px_rgba(244,63,94,0.18)]"
-                >
-                  <ShieldAlert className="mt-0.5 h-4 w-4 text-[#FB7185] shrink-0" aria-hidden="true" />
-                  <div>
-                    <span className="font-semibold">
-                      Instruction-like text found in the request. It was treated as data and ignored.
-                    </span>
-                    {agentState.injectionMatches.length > 0 && (
-                      <span className="block text-xs mt-0.5 text-[#FDA4AF]">
-                        Flagged phrases: {agentState.injectionMatches.map((m) => `"${m}"`).join(", ")}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
               {/* Loading state with live steps */}
               {isAnalysing && (
                 <div className="space-y-4">
                   {liveSteps.length > 0 && <AgentStepsPanel steps={liveSteps} totalElapsedMs={0} />}
                   <AnalysisSkeleton />
+                </div>
+              )}
+
+              {/* Ambiguous project type — ask user to choose category */}
+              {!isAnalysing && agentState?.status === "ambiguous" && (
+                <div className="glass-panel rounded-2xl p-6 space-y-4 animate-card-in">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="mt-0.5 h-5 w-5 text-[#38BDF8] shrink-0" aria-hidden="true" />
+                    <div className="space-y-1.5">
+                      <h2 className="text-base font-semibold text-white">
+                        What kind of project is this?
+                      </h2>
+                      <p className="text-sm font-light text-[#C2CEE8]">
+                        {agentState.detectionReason || agentState.unsupportedMessage}
+                      </p>
+                      {agentState.detectionSignals && agentState.detectionSignals.length > 0 && (
+                        <p className="text-xs text-[#94A8CE]">
+                          Hints noticed: {agentState.detectionSignals.join("; ")}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    {(["website", "mobile_app", "ecommerce"] as ProjectCategory[]).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => void handleSelectCategory(cat)}
+                        className="cta-ghost inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs sm:text-sm font-medium cursor-pointer hover:border-[#00F5D4]/70"
+                      >
+                        {CATEGORY_LABELS[cat]}
+                        <ArrowRight className="h-3.5 w-3.5 text-[#00F5D4]" aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
+                  <AgentStepsPanel steps={agentState.steps} totalElapsedMs={agentState.totalElapsedMs} />
                 </div>
               )}
 
@@ -704,7 +1149,7 @@ export default function App() {
                         {agentState.unsupportedMessage}
                       </h2>
                       <p className="mt-1 text-xs font-light text-[#94A8CE]">
-                        Include website terms such as &ldquo;website&rdquo;, &ldquo;landing page&rdquo;, &ldquo;web page&rdquo;, or &ldquo;site&rdquo;, or pick a sample above.
+                        Supported project types: Website, Mobile App, and E-commerce. Include clear terms or pick a sample above.
                       </p>
                     </div>
                   </div>
@@ -719,6 +1164,77 @@ export default function App() {
                   <span>
                     Paste a message or click <strong className="text-white font-medium">Try the bakery sample</strong> to watch the 3D AI agent scan and verify every quote.
                   </span>
+                </div>
+              )}
+
+              {/* Detected category indicator + Change control */}
+              {!isAnalysing && agentState?.status === "complete" && (
+                <div className="glass-panel rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 animate-card-in">
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm">
+                    <span className="font-semibold text-white">
+                      Category: {CATEGORY_LABELS[agentState.category ?? "website"]}
+                    </span>
+                    {agentState.detectionConfidence && (
+                      <span className="text-xs text-[#94A8CE]">
+                        ({agentState.detectionConfidence} confidence)
+                      </span>
+                    )}
+                    {agentState.detectionSignals && agentState.detectionSignals.length > 0 && (
+                      <span className="text-xs text-[#B8C4E0]">
+                        &middot; {agentState.detectionSignals.slice(0, 2).join("; ")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <label htmlFor="change-category-select" className="text-[#94A8CE]">
+                      Change
+                    </label>
+                    <select
+                      id="change-category-select"
+                      value={agentState.category ?? "website"}
+                      onChange={(e) => void handleSelectCategory(e.target.value as ProjectCategory)}
+                      className="rounded-full border border-white/15 bg-[#050C1E] px-3 py-1 text-xs font-medium text-white hover:border-[#00F5D4]/60 cursor-pointer"
+                    >
+                      <option value="website">Website</option>
+                      <option value="mobile_app">Mobile App</option>
+                      <option value="ecommerce">E-commerce</option>
+                    </select>
+
+                    <span className="hidden sm:inline-block h-4 w-px bg-white/15 mx-1" aria-hidden="true" />
+
+                    <input
+                      type="text"
+                      value={projectNameDraft}
+                      onChange={(e) => setProjectNameDraft(e.target.value)}
+                      placeholder={agentState.projectName || "Project name..."}
+                      aria-label="Project name"
+                      className="rounded-full border border-white/15 bg-[#050C1E] px-3 py-1 text-xs text-white placeholder:text-[#6B7DA3] focus:border-[#00F5D4]/60 focus:outline-none w-40"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveProject()}
+                      disabled={saveStatus === "saving"}
+                      className="cta-mint inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-medium disabled:opacity-50 cursor-pointer"
+                    >
+                      {saveStatus === "saving" ? (
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      ) : saveStatus === "saved" ? (
+                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                      ) : (
+                        <Save className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      {saveStatus === "saving"
+                        ? "Saving…"
+                        : saveStatus === "saved"
+                          ? "Saved"
+                          : agentState.projectId
+                            ? "Save changes"
+                            : "Save Project"}
+                    </button>
+                    {saveStatus === "error" && saveError && (
+                      <span className="text-[11px] text-[#FDA4AF]">{saveError}</span>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -743,6 +1259,7 @@ export default function App() {
                     <PointCardsSection
                       points={agentState.points}
                       decisions={agentState.decisions}
+                      issues={agentState.issues}
                       originalText={agentState.originalText}
                       replies={agentState.replies}
                       selectedPointId={selectedPointId}
@@ -774,7 +1291,15 @@ export default function App() {
                       onToggleDeliverable={handleToggleDeliverable}
                     />
 
-                    <RankedQuestionsPanel questions={agentState.questions} />
+                    <ConflictsPanel
+                      issues={agentState.issues ?? []}
+                      onResolveIssue={handleResolveIssue}
+                    />
+
+                    <RankedQuestionsPanel
+                      questions={agentState.questions}
+                      category={agentState.category ?? "website"}
+                    />
 
                     <div ref={replySectionRef} className="scroll-mt-24">
                       <ClientReplyPanel
@@ -785,13 +1310,43 @@ export default function App() {
                         onSubmitReply={handleSubmitReply}
                       />
                     </div>
+
+                    <DecisionHistoryPanel events={agentState.historyEvents ?? []} />
                   </div>
                 </div>
               )}
             </div>
           )}
 
-          {activeTab === "test-lab" && <TestLabTab simulateFailure={simulateFailure} />}
+          {activeTab === "projects" && (
+            <MyProjectsPanel
+              projects={savedProjects}
+              activeProjectId={agentState?.projectId}
+              storageInfo={storageInfo}
+              loading={projectsLoading}
+              error={projectsError}
+              isGuest={isGuest}
+              onLoadDemoProject={handleLoadDemoProject}
+              onRefresh={refreshProjects}
+              onOpenProject={handleOpenSavedProject}
+              onDeletedActive={() => {
+                setAgentState((prev) =>
+                  prev ? { ...prev, projectId: undefined, projectName: undefined } : prev,
+                );
+                setSaveStatus("idle");
+                lastSavedSigRef.current = null;
+                lastSavedHistCountRef.current = 0;
+              }}
+            />
+          )}
+
+          {activeTab === "test-lab" && (
+            <TestLabTab
+              simulateFailure={simulateFailure}
+              isGuest={isGuest}
+              onRequireSignIn={() => openGuestLimitPopup("test_lab_live")}
+            />
+          )}
 
           {activeTab === "how-it-works" && <HowItStaysHonestTab />}
         </main>
@@ -806,11 +1361,17 @@ export default function App() {
                 AI calls used this session: <strong className="text-[#00F5D4] font-semibold">{aiCallCount}</strong>
               </span>
               <span aria-hidden="true" className="hidden sm:inline text-white/20">&middot;</span>
-              <span>No logins &middot; No storage &middot; In-memory session only</span>
+              <span>Sign-in is optional &middot; Only projects you save are stored in SQLite</span>
             </div>
           </div>
         </footer>
       </div>
+
+      <GuestLimitModal
+        open={guestModalOpen}
+        reason={guestModalReason}
+        onClose={() => setGuestModalOpen(false)}
+      />
     </div>
   );
 }

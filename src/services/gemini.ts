@@ -1,5 +1,10 @@
-import { WEBSITE_CHECKLIST } from "../data/checklist.ts";
-import type { RawExtractionResult, RawReplyExtractionResult } from "../types.ts";
+import type {
+  ProjectCategory,
+  RawConflictDetectionResult,
+  RawExtractionResult,
+  RawReplyExtractionResult,
+} from "../types.ts";
+import { getAuthHeaders } from "./projectsApi.ts";
 
 /**
  * Single MODEL constant representing the quota-efficient Flash-Lite Gemini text model.
@@ -28,6 +33,36 @@ function recordAiCall(): void {
   aiCallCount += 1;
   for (const listener of aiCallListeners) {
     listener(aiCallCount);
+  }
+}
+
+export interface GuestUsageUpdate {
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
+const guestUsageListeners = new Set<(usage: GuestUsageUpdate) => void>();
+
+export function subscribeGuestUsage(listener: (usage: GuestUsageUpdate) => void): () => void {
+  guestUsageListeners.add(listener);
+  return () => {
+    guestUsageListeners.delete(listener);
+  };
+}
+
+function emitGuestUsageFromHeaders(headers: Headers): void {
+  const usedRaw = headers.get("x-guest-used");
+  const limitRaw = headers.get("x-guest-limit");
+  const remRaw = headers.get("x-guest-remaining");
+  if (usedRaw === null || limitRaw === null || remRaw === null) return;
+  const used = Number(usedRaw);
+  const limit = Number(limitRaw);
+  const remaining = Number(remRaw);
+  if (!Number.isFinite(used) || !Number.isFinite(limit) || !Number.isFinite(remaining)) return;
+  const payload = { used, limit, remaining };
+  for (const listener of guestUsageListeners) {
+    listener(payload);
   }
 }
 
@@ -70,12 +105,18 @@ async function postJsonWithSingleRetry<T>(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
+      const authHeaders = await getAuthHeaders();
       recordAiCall();
       const response = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
         body: JSON.stringify(body),
       });
+
+      emitGuestUsageFromHeaders(response.headers);
 
       const contentType = response.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) {
@@ -91,14 +132,28 @@ async function postJsonWithSingleRetry<T>(
             : `Request failed with status ${response.status}`;
         const code = typeof data?.code === "string" ? data.code : "HTTP_ERROR";
         const is429 = response.status === 429 || code === "RATE_LIMIT";
+        const isAuthOrLimit =
+          code === "GUEST_LIMIT" ||
+          code === "AUTH_REQUIRED" ||
+          code === "INVALID_TOKEN" ||
+          response.status === 401 ||
+          response.status === 403;
+        if (code === "GUEST_LIMIT" && data?.guestUsage) {
+          const gu = data.guestUsage as Partial<GuestUsageUpdate>;
+          if (typeof gu.used === "number" && typeof gu.limit === "number" && typeof gu.remaining === "number") {
+            for (const listener of guestUsageListeners) {
+              listener({ used: gu.used, limit: gu.limit, remaining: gu.remaining });
+            }
+          }
+        }
         const retryAfterSeconds =
           typeof data?.retryAfterSeconds === "number" && data.retryAfterSeconds > 0
             ? Math.ceil(data.retryAfterSeconds)
             : is429
               ? 15
               : undefined;
-        // On 429, do not hammer the API with an immediate retry — surface countdown to the UI first.
-        const retryable = !is429 && (Boolean(data?.retryable) || response.status >= 500);
+        // Never retry on 429, 401, 403, or GUEST_LIMIT.
+        const retryable = !is429 && !isAuthOrLimit && (Boolean(data?.retryable) || response.status >= 500);
         throw new GeminiServiceError(message, code, retryable, response.status, retryAfterSeconds);
       }
 
@@ -107,17 +162,30 @@ async function postJsonWithSingleRetry<T>(
       const gemErr =
         err instanceof GeminiServiceError
           ? err
-          : new GeminiServiceError(
-              err instanceof Error ? err.message : "Network error reaching server.",
-              "NETWORK_ERROR",
-              true,
-              0,
-            );
+          : (() => {
+              const maybeAuth = err as { status?: number; code?: string };
+              const status = typeof maybeAuth?.status === "number" ? maybeAuth.status : 0;
+              const code = typeof maybeAuth?.code === "string" ? maybeAuth.code : "NETWORK_ERROR";
+              const nonRetryable = status === 401 || status === 403 || code === "AUTH_REQUIRED" || code === "INVALID_TOKEN";
+              return new GeminiServiceError(
+                err instanceof Error ? err.message : "Network error reaching server.",
+                code,
+                !nonRetryable,
+                status,
+              );
+            })();
       lastError = gemErr;
 
       const is429 = gemErr.status === 429 || gemErr.code === "RATE_LIMIT";
+      const isAuthOrLimit =
+        gemErr.code === "GUEST_LIMIT" ||
+        gemErr.code === "AUTH_REQUIRED" ||
+        gemErr.code === "INVALID_TOKEN" ||
+        gemErr.status === 401 ||
+        gemErr.status === 403;
       const shouldRetry =
         !is429 &&
+        !isAuthOrLimit &&
         attempt === 0 &&
         (gemErr.retryable || gemErr.code === "BAD_JSON" || gemErr.code === "EMPTY_RESPONSE");
       if (shouldRetry) {
@@ -134,12 +202,13 @@ async function postJsonWithSingleRetry<T>(
 export async function extractPointsWithGemini(
   text: string,
   simulateFailure = false,
+  category: ProjectCategory = "website",
 ): Promise<RawExtractionResult> {
   const result = await postJsonWithSingleRetry<RawExtractionResult>(
     "/api/gemini/extract",
     {
       text,
-      checklistIds: WEBSITE_CHECKLIST.map((c) => c.id),
+      category,
     },
     simulateFailure,
   );
@@ -169,18 +238,40 @@ export async function correctQuotesWithGemini(
 export async function extractReplyWithGemini(
   replyText: string,
   simulateFailure = false,
+  category: ProjectCategory = "website",
 ): Promise<RawReplyExtractionResult> {
   const result = await postJsonWithSingleRetry<RawReplyExtractionResult>(
     "/api/gemini/extract-reply",
     {
       replyText,
-      checklistIds: WEBSITE_CHECKLIST.map((c) => c.id),
+      category,
     },
     simulateFailure,
   );
 
   if (!result || !Array.isArray(result.decisions)) {
     throw new GeminiServiceError("Reply extraction response missing decisions array.", "BAD_JSON", false, 502);
+  }
+  return result;
+}
+
+export async function detectConflictsWithGemini(
+  text: string,
+  replies: Array<{ label: string; text: string }> = [],
+  simulateFailure = false,
+  category: ProjectCategory = "website",
+): Promise<RawConflictDetectionResult> {
+  const result = await postJsonWithSingleRetry<RawConflictDetectionResult>(
+    "/api/gemini/detect-conflicts",
+    {
+      text,
+      replies,
+      category,
+    },
+    simulateFailure,
+  );
+  if (!result || !Array.isArray(result.suggestions)) {
+    return { suggestions: [] };
   }
   return result;
 }

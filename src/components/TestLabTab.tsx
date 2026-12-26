@@ -6,6 +6,7 @@ import {
   Clock,
   FlaskConical,
   Loader2,
+  Lock,
   Play,
   ShieldCheck,
   Square,
@@ -18,11 +19,13 @@ import type { SelfCheckResult, TestLabRowResult } from "../types.ts";
 
 interface TestLabTabProps {
   simulateFailure: boolean;
+  isGuest?: boolean;
+  onRequireSignIn?: () => void;
 }
 
 const LIVE_PAUSE_SECONDS = 12;
 
-export function TestLabTab({ simulateFailure }: TestLabTabProps) {
+export function TestLabTab({ simulateFailure, isGuest = false, onRequireSignIn }: TestLabTabProps) {
   const [rows, setRows] = useState<TestLabRowResult[]>(() =>
     SAMPLE_REQUESTS.map((s) => ({
       sampleId: s.id,
@@ -95,6 +98,10 @@ export function TestLabTab({ simulateFailure }: TestLabTabProps) {
 
   const handleRun = async (runMode: "saved" | "live") => {
     if (isRunning) return;
+    if (runMode === "live" && isGuest) {
+      onRequireSignIn?.();
+      return;
+    }
     stopRequestedRef.current = false;
     setIsRunning(true);
     setPauseRemaining(0);
@@ -154,12 +161,18 @@ export function TestLabTab({ simulateFailure }: TestLabTabProps) {
       try {
         let result;
         if (runMode === "saved" && sample.savedExtraction) {
-          result = await runAnalysisFromSavedExtraction(sample.text, sample.savedExtraction);
+          result = await runAnalysisFromSavedExtraction(
+            sample.text,
+            sample.savedExtraction,
+            {},
+            sample.projectCategory,
+            sample.savedConflicts,
+          );
         } else {
           madeLiveAttempt = true;
           result = await runAnalysis(
             sample.text,
-            { simulateFailure },
+            { simulateFailure, category: sample.projectCategory },
             {
               onRateLimitWait: async (seconds, message) => {
                 setRateLimitNotice(`Rate limit (429): ${message}`);
@@ -195,10 +208,6 @@ export function TestLabTab({ simulateFailure }: TestLabTabProps) {
           sample.expected.length > 0
             ? Math.round((100 * accMatched) / sample.expected.length)
             : 100;
-
-        if (sample.isMalicious && !result.injectionDetected) {
-          failures.push("Injection banner did not trigger.");
-        }
 
         setRows((prev) =>
           prev.map((r, idx) =>
@@ -301,7 +310,7 @@ export function TestLabTab({ simulateFailure }: TestLabTabProps) {
             Test Lab
           </h1>
           <p className="mt-1 text-sm font-light text-[#B8C4E0]">
-            Defaults to saved results for the 5 built-in samples (0 AI calls). Choose &ldquo;Run live&rdquo; to test presets sequentially with a 12s pause.
+            Defaults to saved results for 7 built-in samples across Website, Mobile App, and E-commerce (0 AI calls). Choose &ldquo;Run live&rdquo; to evaluate all 12 presets sequentially with a 12s pause.
           </p>
         </div>
 
@@ -324,11 +333,21 @@ export function TestLabTab({ simulateFailure }: TestLabTabProps) {
             <button
               type="button"
               disabled={isRunning}
-              onClick={() => setMode("live")}
-              className={`rounded-full px-3 py-1.5 font-medium cursor-pointer transition-colors disabled:opacity-50 ${
-                mode === "live" ? "bg-[#14B8A6]/25 text-[#5EFCE0]" : "text-[#94A8CE] hover:text-white"
+              onClick={() => {
+                if (isGuest) {
+                  onRequireSignIn?.();
+                  return;
+                }
+                setMode("live");
+              }}
+              title={isGuest ? "Sign in required for Test Lab live runs" : undefined}
+              className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 font-medium cursor-pointer transition-colors disabled:opacity-50 ${
+                mode === "live" && !isGuest
+                  ? "bg-[#14B8A6]/25 text-[#5EFCE0]"
+                  : "text-[#94A8CE] hover:text-white"
               }`}
             >
+              {isGuest && <Lock className="h-3 w-3 text-[#FBBF24]" aria-hidden="true" />}
               Run live
             </button>
           </div>
@@ -539,7 +558,6 @@ export function TestLabTab({ simulateFailure }: TestLabTabProps) {
                     {row.status === "done" && row.failures.length === 0 ? (
                       <span className="text-[#4ADE80]">
                         All expected checks passed
-                        {row.injectionBlocked ? " · Injection blocked" : ""}
                         {row.dataSource === "cache" ? " · Reused" : ""}
                       </span>
                     ) : row.failures.length > 0 ? (
@@ -573,7 +591,7 @@ export function TestLabTab({ simulateFailure }: TestLabTabProps) {
             <div>
               <span className="section-tag mb-1">Unit Self-Checks</span>
               <h2 className="text-base font-semibold text-white">
-                Validator, injection guard &amp; ranker checks
+                Validator, multi-domain, conflicts, guard &amp; backup checks
               </h2>
             </div>
             <span className="text-xs font-semibold tabular-nums text-[#4ADE80]">

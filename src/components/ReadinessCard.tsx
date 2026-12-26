@@ -7,6 +7,7 @@ import {
   Info,
   ShieldCheck,
 } from "lucide-react";
+import { isUnclearPointResolved } from "../services/orchestrator.ts";
 import type { AgentState } from "../types.ts";
 
 interface ReadinessCardProps {
@@ -40,7 +41,10 @@ export function ReadinessCard({ state }: ReadinessCardProps) {
     (p) => p.kind === "context_fact" && p.quoteVerified && p.reviewStatus !== "rejected",
   ).length;
   const unclearCount = points.filter(
-    (p) => p.kind === "unclear" && p.reviewStatus !== "rejected",
+    (p) =>
+      p.kind === "unclear" &&
+      p.reviewStatus !== "rejected" &&
+      !isUnclearPointResolved(p, decisions).resolved,
   ).length;
   const missingCount = decisions.filter((d) => d.state === "missing").length;
 

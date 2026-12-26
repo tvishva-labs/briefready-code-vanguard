@@ -9,17 +9,27 @@ import {
   MessageSquare,
   X,
 } from "lucide-react";
-import { isChecklistPlaceholderValue } from "../services/orchestrator.ts";
 import {
-  assessClarificationEvidence,
+  isChecklistPlaceholderValue,
+  isUnclearPointResolved,
+} from "../services/orchestrator.ts";
+import { getOpenContradictionChecklistIds } from "../services/conflicts.ts";
+import {
+  isVagueOnlyQuote,
   type QuoteSource,
   verifyQuoteAcrossSources,
 } from "../services/validator.ts";
-import type { Decision, Point, ReplyRecord, ReviewStatus } from "../types.ts";
+import type { Decision, Point, ProjectIssue, ReplyRecord, ReviewStatus } from "../types.ts";
+
+const UNMATCHED_QUOTE_MESSAGE =
+  "This wording is not in the client's messages, so it can't be confirmed. Use the client's exact words, or paste their reply.";
+const VAGUE_QUOTE_MESSAGE =
+  "This wording is too vague to confirm. Ask the client for specifics.";
 
 interface PointCardsSectionProps {
   points: Point[];
   decisions: Decision[];
+  issues?: ProjectIssue[];
   originalText?: string;
   replies?: ReplyRecord[];
   selectedPointId: string | null;
@@ -32,13 +42,18 @@ interface PointCardsSectionProps {
   ) => void;
   onJumpToReply?: () => void;
   onUpdateDecisionReview: (checklistId: Decision["checklistId"], status: ReviewStatus) => void;
-  onEditDecisionNote: (checklistId: Decision["checklistId"], newText: string) => void;
+  onEditDecisionNote: (
+    checklistId: Decision["checklistId"],
+    newText: string,
+    evidenceQuote?: string,
+  ) => void;
   onHoverGroup?: (group: "confirmed" | "unclear" | "missing" | null) => void;
 }
 
 export function PointCardsSection({
   points,
   decisions,
+  issues = [],
   originalText = "",
   replies = [],
   selectedPointId,
@@ -55,6 +70,7 @@ export function PointCardsSection({
   const [editValue, setEditValue] = useState("");
   const [editEvidenceQuote, setEditEvidenceQuote] = useState("");
   const [editReason, setEditReason] = useState("");
+  const [missingEvidenceQuote, setMissingEvidenceQuote] = useState("");
   const [checklistPromptId, setChecklistPromptId] = useState<string | null>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
@@ -74,14 +90,31 @@ export function PointCardsSection({
     }
   }, [selectedPointId]);
 
-  const confirmedReqs = points.filter((p) => p.kind === "requirement" && p.quoteVerified);
-  const confirmedCtx = points.filter((p) => p.kind === "context_fact" && p.quoteVerified);
-  const unclearPoints = points.filter((p) => p.kind === "unclear" || !p.quoteVerified);
+  const blockedIds = useMemo(() => getOpenContradictionChecklistIds(issues), [issues]);
+  const isBlockedByConflict = (p: Point) =>
+    Boolean(p.checklistId && blockedIds.has(p.checklistId));
+
+  const confirmedReqs = points.filter(
+    (p) => p.kind === "requirement" && p.quoteVerified && !isBlockedByConflict(p),
+  );
+  const confirmedCtx = points.filter(
+    (p) => p.kind === "context_fact" && p.quoteVerified && !isBlockedByConflict(p),
+  );
+  const unclearPoints = points.filter(
+    (p) => p.kind === "unclear" || !p.quoteVerified || isBlockedByConflict(p),
+  );
+  const openUnclearPoints = unclearPoints.filter(
+    (p) => isBlockedByConflict(p) || !isUnclearPointResolved(p, decisions).resolved,
+  );
+  const resolvedUnclearPoints = unclearPoints.filter(
+    (p) => !isBlockedByConflict(p) && isUnclearPointResolved(p, decisions).resolved,
+  );
   const missingDecisions = decisions.filter((d) => d.state === "missing");
   const approvedChecklistDecisions = decisions.filter(
     (d) =>
       (d.state === "confirmed" || d.state === "not_required") &&
-      d.sourceLabel === "Checklist (approved)",
+      d.reviewStatus === "approved" &&
+      (d.sourceLabel === "Checklist (approved)" || d.evidencePointIds.length === 0),
   );
 
   const reviewedPoints = points.filter(
@@ -95,7 +128,8 @@ export function PointCardsSection({
 
   const startEditPoint = (pt: Point) => {
     setEditingId(pt.id);
-    setEditValue(pt.clarifiedValue ?? pt.text);
+    // L2: Do not pre-fill "Clarified value" on Unclear cards with a sentence.
+    setEditValue(pt.kind === "unclear" || !pt.quoteVerified ? "" : pt.text);
     setEditEvidenceQuote(pt.draftEvidenceQuote ?? pt.quote ?? "");
     setEditReason(pt.reason || "");
   };
@@ -159,6 +193,9 @@ export function PointCardsSection({
           ? "Confirmed context"
           : "Confirmed requirement";
 
+    const resolvedInfo =
+      badgeKind === "unclear" ? isUnclearPointResolved(pt, decisions) : { resolved: false };
+
     return (
       <div
         key={pt.id}
@@ -180,7 +217,9 @@ export function PointCardsSection({
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyles}`}
             >
               <BadgeIcon
-                className={`h-3.5 w-3.5 shrink-0 ${badgeKind === "unclear" ? "animate-live-pulse" : ""}`}
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  badgeKind === "unclear" && !resolvedInfo.resolved ? "animate-live-pulse" : ""
+                }`}
                 aria-hidden="true"
               />
               {badgeLabel}
@@ -188,7 +227,7 @@ export function PointCardsSection({
             <span className="inline-flex items-center rounded-full bg-white/8 border border-white/12 px-2.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
               {pt.sourceLabel}
             </span>
-            {pt.needsHumanReview && (
+            {pt.needsHumanReview && !resolvedInfo.resolved && (
               <span className="inline-flex items-center gap-1 rounded-full bg-[#F43F5E]/20 border border-[#F43F5E]/45 px-2.5 py-0.5 text-[11px] font-medium text-[#FDA4AF]">
                 <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
                 Needs human review
@@ -198,7 +237,7 @@ export function PointCardsSection({
           {isApproved && (
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4ADE80]">
               <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              Approved
+              {badgeKind === "unclear" ? "Reviewed" : "Approved"}
             </span>
           )}
           {isRejected && (
@@ -238,88 +277,101 @@ export function PointCardsSection({
                 type="text"
                 value={editValue}
                 onChange={(e) => setEditValue(e.target.value)}
-                placeholder="Enter the clarified requirement or concrete value"
+                placeholder={
+                  badgeKind === "unclear"
+                    ? "Short value, e.g. About 3000 rupees"
+                    : "Enter updated text"
+                }
                 className="w-full rounded-lg border border-[#00F5D4]/60 bg-[#040A1A] px-3 py-1.5 text-sm text-white"
               />
             </div>
 
-            {badgeKind === "unclear" && (
-              <>
-                <div>
-                  <label
-                    className="block text-[11px] font-medium text-[#CBD5E1] mb-1"
-                    htmlFor={`edit-quote-${pt.id}`}
-                  >
-                    Evidence quote (exact text from original request or a client reply)
-                  </label>
-                  <textarea
-                    id={`edit-quote-${pt.id}`}
-                    rows={2}
-                    value={editEvidenceQuote}
-                    onChange={(e) => setEditEvidenceQuote(e.target.value)}
-                    placeholder="Paste exact wording from the request or client reply"
-                    className="w-full rounded-lg border border-white/20 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
-                  />
-                  {(() => {
-                    const liveMatch = editEvidenceQuote.trim()
-                      ? verifyQuoteAcrossSources(editEvidenceQuote.trim(), quoteSources)
-                      : null;
-                    if (!editEvidenceQuote.trim()) {
-                      return (
-                        <p className="mt-1 text-[11px] text-[#FDE68A]">
-                          Required to confirm: quote exact wording from Request or a Client reply.
-                        </p>
-                      );
-                    }
-                    if (!liveMatch) {
-                      return (
-                        <p className="mt-1 text-[11px] text-[#FDA4AF]">
-                          Not found verbatim in Request or any Client reply.
-                        </p>
-                      );
-                    }
-                    const liveAssessment = assessClarificationEvidence(
-                      editValue.trim(),
-                      liveMatch.matchedQuote,
-                    );
-                    if (!liveAssessment.supported) {
-                      return (
-                        <p className="mt-1 text-[11px] text-[#FDE68A]">
-                          Quote matched in {liveMatch.sourceLabel}, but cannot confirm yet: {liveAssessment.reason}
-                        </p>
-                      );
-                    }
-                    return (
-                      <p className="mt-1 text-[11px] text-[#4ADE80]">
-                        Verified match in {liveMatch.sourceLabel} &mdash; ready to confirm and sync to brief.
-                      </p>
-                    );
-                  })()}
-                </div>
+            {badgeKind === "unclear" && (() => {
+              const liveMatch = editEvidenceQuote.trim()
+                ? verifyQuoteAcrossSources(editEvidenceQuote.trim(), quoteSources)
+                : null;
+              const quoteIsValid = Boolean(liveMatch);
 
-                <div>
-                  <label className="sr-only" htmlFor={`edit-reason-${pt.id}`}>
-                    Edit vagueness reason
-                  </label>
-                  <input
-                    id={`edit-reason-${pt.id}`}
-                    type="text"
-                    placeholder="Why it is vague (optional)"
-                    value={editReason}
-                    onChange={(e) => setEditReason(e.target.value)}
-                    className="w-full rounded-lg border border-white/15 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
-                  />
-                </div>
-              </>
-            )}
+              return (
+                <>
+                  <div>
+                    <label
+                      className="block text-[11px] font-medium text-[#CBD5E1] mb-1"
+                      htmlFor={`edit-quote-${pt.id}`}
+                    >
+                      Evidence quote (exact text from original request or a client reply)
+                    </label>
+                    <textarea
+                      id={`edit-quote-${pt.id}`}
+                      rows={2}
+                      value={editEvidenceQuote}
+                      onChange={(e) => setEditEvidenceQuote(e.target.value)}
+                      placeholder="Paste exact wording from the request or client reply"
+                      className="w-full rounded-lg border border-white/20 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
+                    />
+                    {!quoteIsValid ? (
+                      <div className="mt-1.5 space-y-2">
+                        <p className="text-[11px] text-[#FDA4AF]">{UNMATCHED_QUOTE_MESSAGE}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {(pt.originalQuote ?? pt.quote) && (
+                            <button
+                              type="button"
+                              onClick={() => setEditEvidenceQuote(pt.originalQuote ?? pt.quote ?? "")}
+                              className="inline-flex items-center gap-1 rounded-full border border-white/20 px-2.5 py-0.5 text-[11px] font-medium text-[#E2ECFF] hover:border-[#00F5D4] hover:text-[#00F5D4] cursor-pointer"
+                            >
+                              Use original quote
+                            </button>
+                          )}
+                          {onJumpToReply && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingId(null);
+                                onJumpToReply();
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#38F2CF]/35 px-2.5 py-0.5 text-[11px] font-medium text-[#38F2CF] hover:bg-[#38F2CF]/10 cursor-pointer"
+                            >
+                              <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                              Add client reply
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="mt-1 text-[11px] text-[#94A8CE]">
+                        Exact match in {liveMatch!.sourceLabel}. Marking reviewed keeps this card Unclear and out of the brief until a client reply clarifies it.
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="sr-only" htmlFor={`edit-reason-${pt.id}`}>
+                      Edit vagueness reason
+                    </label>
+                    <input
+                      id={`edit-reason-${pt.id}`}
+                      type="text"
+                      placeholder="Why it is vague (optional)"
+                      value={editReason}
+                      onChange={(e) => setEditReason(e.target.value)}
+                      className="w-full rounded-lg border border-white/15 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
+                    />
+                  </div>
+                </>
+              );
+            })()}
 
             <div className="flex flex-wrap items-center gap-2">
               {badgeKind === "unclear" && onResolveUnclear ? (
                 <>
                   <button
                     type="button"
+                    disabled={
+                      !editEvidenceQuote.trim() ||
+                      !verifyQuoteAcrossSources(editEvidenceQuote.trim(), quoteSources)
+                    }
                     onClick={() => saveAndApproveUnclear(pt)}
-                    className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer"
+                    className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     Save &amp; approve
                   </button>
@@ -374,10 +426,18 @@ export function PointCardsSection({
               </p>
             )}
 
-            {badgeKind === "unclear" && pt.clarifiedValue && (
+            {badgeKind === "unclear" && resolvedInfo.resolved && (
+              <p className="mt-1.5 text-xs font-medium text-[#4ADE80]">
+                Clarified by: {resolvedInfo.value} ({resolvedInfo.source})
+              </p>
+            )}
+
+            {badgeKind === "unclear" && pt.userNote && (
               <p className="mt-1.5 text-xs text-[#E2ECFF]">
-                <span className="font-semibold text-[#00F5D4]">Clarified value:</span>{" "}
-                {pt.clarifiedValue}
+                <span className="font-semibold text-[#94A8CE]">
+                  Your note (not verified, not added to the brief):
+                </span>{" "}
+                {pt.userNote}
               </p>
             )}
 
@@ -471,17 +531,13 @@ export function PointCardsSection({
           <button
             type="button"
             onClick={() => {
-              if (badgeKind === "unclear" && onResolveUnclear) {
-                onResolveUnclear(pt.id, {
-                  clarifiedValue: pt.clarifiedValue ?? pt.text,
-                  evidenceQuote: pt.draftEvidenceQuote ?? pt.quote,
-                  approve: true,
-                });
-                return;
-              }
               onUpdatePointReview(pt.id, isApproved ? "pending" : "approved");
             }}
-            aria-label={`Approve ${pt.originalText ?? pt.text}`}
+            aria-label={
+              badgeKind === "unclear"
+                ? `Mark as reviewed ${pt.originalText ?? pt.text}`
+                : `Approve ${pt.originalText ?? pt.text}`
+            }
             className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
               isApproved
                 ? "bg-[#22C55E] text-[#041D0E] font-semibold"
@@ -489,7 +545,7 @@ export function PointCardsSection({
             }`}
           >
             <Check className="h-3 w-3" aria-hidden="true" />
-            Approve
+            {badgeKind === "unclear" ? "Mark as reviewed" : "Approve"}
           </button>
           <button
             type="button"
@@ -588,17 +644,28 @@ export function PointCardsSection({
           <HelpCircle className="h-4 w-4 text-[#FBBF24]" aria-hidden="true" />
           Unclear
           <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
-            ({unclearPoints.length})
+            ({openUnclearPoints.length})
           </span>
         </h3>
-        {unclearPoints.length > 0 ? (
+        {openUnclearPoints.length > 0 ? (
           <div className="space-y-2.5">
-            {unclearPoints.map((pt, idx) => renderPointCard(pt, "unclear", idx))}
+            {openUnclearPoints.map((pt, idx) => renderPointCard(pt, "unclear", idx))}
           </div>
         ) : (
           <p className="rounded-xl border border-dashed border-white/15 bg-[#070F26]/55 px-4 py-3 text-xs text-[#94A8CE]">
-            No vague or unverified items flagged.
+            No open vague or unverified items flagged.
           </p>
+        )}
+
+        {resolvedUnclearPoints.length > 0 && (
+          <details className="rounded-xl border border-[#22C55E]/25 bg-[#051412]/50 px-3.5 py-2.5">
+            <summary className="cursor-pointer text-xs font-semibold text-[#86EFAC] select-none">
+              Resolved ({resolvedUnclearPoints.length})
+            </summary>
+            <div className="mt-2.5 space-y-2.5">
+              {resolvedUnclearPoints.map((pt, idx) => renderPointCard(pt, "unclear", idx))}
+            </div>
+          </details>
         )}
       </div>
 
@@ -657,59 +724,121 @@ export function PointCardsSection({
                     )}
                   </div>
 
-                  {isEditing ? (
-                    <div className="space-y-2 my-2">
-                      <label className="sr-only" htmlFor={`edit-miss-${d.checklistId}`}>
-                        Edit missing decision note
-                      </label>
-                      <input
-                        id={`edit-miss-${d.checklistId}`}
-                        type="text"
-                        value={editValue}
-                        onChange={(e) => setEditValue(e.target.value)}
-                        placeholder="Enter confirmed value (e.g. amount, date, or Not required)"
-                        className="w-full rounded-lg border border-[#00F5D4]/60 bg-[#040A1A] px-3 py-1.5 text-sm text-white"
-                      />
-                      {checklistPromptId === d.checklistId && (
-                        <p className="text-[11px] text-[#FDE68A]">
-                          Enter a confirmed value before approving this checklist item (no source quote needed).
-                        </p>
-                      )}
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (editValue.trim() && !isChecklistPlaceholderValue(editValue)) {
-                              onEditDecisionNote(d.checklistId, editValue.trim());
+                  {isEditing ? (() => {
+                    const liveMissingMatch = missingEvidenceQuote.trim()
+                      ? verifyQuoteAcrossSources(missingEvidenceQuote.trim(), quoteSources)
+                      : null;
+                    const missingVagueCheck = liveMissingMatch
+                      ? isVagueOnlyQuote(liveMissingMatch.matchedQuote)
+                      : { isVagueOnly: false };
+                    const canConfirmMissing =
+                      Boolean(editValue.trim()) &&
+                      !isChecklistPlaceholderValue(editValue) &&
+                      Boolean(liveMissingMatch) &&
+                      !missingVagueCheck.isVagueOnly;
+
+                    return (
+                      <div className="space-y-2 my-2">
+                        <label
+                          className="block text-[11px] font-medium text-[#CBD5E1]"
+                          htmlFor={`edit-miss-${d.checklistId}`}
+                        >
+                          Confirmed value
+                        </label>
+                        <input
+                          id={`edit-miss-${d.checklistId}`}
+                          type="text"
+                          value={editValue}
+                          onChange={(e) => setEditValue(e.target.value)}
+                          placeholder="Short value, e.g. About 3000 rupees"
+                          className="w-full rounded-lg border border-[#00F5D4]/60 bg-[#040A1A] px-3 py-1.5 text-sm text-white"
+                        />
+                        <label
+                          className="block text-[11px] font-medium text-[#CBD5E1]"
+                          htmlFor={`edit-miss-quote-${d.checklistId}`}
+                        >
+                          Evidence quote (exact text from request or a client reply)
+                        </label>
+                        <textarea
+                          id={`edit-miss-quote-${d.checklistId}`}
+                          rows={2}
+                          value={missingEvidenceQuote}
+                          onChange={(e) => setMissingEvidenceQuote(e.target.value)}
+                          placeholder="Paste exact wording from the request or client reply"
+                          className="w-full rounded-lg border border-white/20 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
+                        />
+                        {!liveMissingMatch ? (
+                          <p className="text-[11px] text-[#FDA4AF]">{UNMATCHED_QUOTE_MESSAGE}</p>
+                        ) : missingVagueCheck.isVagueOnly ? (
+                          <p className="text-[11px] text-[#FDE68A]">{VAGUE_QUOTE_MESSAGE}</p>
+                        ) : checklistPromptId === d.checklistId &&
+                          (!editValue.trim() || isChecklistPlaceholderValue(editValue)) ? (
+                          <p className="text-[11px] text-[#FDE68A]">
+                            Enter a confirmed value before confirming this decision.
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-[#4ADE80]">
+                            Verified match in {liveMissingMatch.sourceLabel}.
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={!canConfirmMissing}
+                            onClick={() => {
+                              if (canConfirmMissing) {
+                                onEditDecisionNote(
+                                  d.checklistId,
+                                  editValue.trim(),
+                                  missingEvidenceQuote.trim(),
+                                );
+                                setChecklistPromptId(null);
+                                setMissingEvidenceQuote("");
+                                setEditingId(null);
+                              } else {
+                                setChecklistPromptId(d.checklistId);
+                              }
+                            }}
+                            className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            Save &amp; approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
                               setChecklistPromptId(null);
+                              setMissingEvidenceQuote("");
                               setEditingId(null);
-                            } else {
-                              setChecklistPromptId(d.checklistId);
-                            }
-                          }}
-                          className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer"
-                        >
-                          Save &amp; approve
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setChecklistPromptId(null);
-                            setEditingId(null);
-                          }}
-                          className="cta-ghost rounded-full px-3.5 py-1 text-xs font-medium cursor-pointer"
-                        >
-                          Cancel
-                        </button>
+                            }}
+                            className="cta-ghost rounded-full px-3.5 py-1 text-xs font-medium cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          {onJumpToReply && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setChecklistPromptId(null);
+                                setMissingEvidenceQuote("");
+                                setEditingId(null);
+                                onJumpToReply();
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#38F2CF]/35 px-3 py-1 text-xs font-medium text-[#38F2CF] hover:bg-[#38F2CF]/10 cursor-pointer"
+                            >
+                              <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                              Add client reply
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ) : (
+                    );
+                  })() : (
                     <>
                       <p className={`text-sm font-medium text-white ${isRejected ? "line-through" : ""}`}>
                         {d.label}
                       </p>
                       <p className="mt-1 text-xs text-[#E2E8F0]/80">
-                        {d.summary} &mdash; built-in checklist item, so no source quote is needed.
+                        {d.summary} &mdash; add an exact non-vague quote from the client&apos;s request or reply to confirm.
                       </p>
                     </>
                   )}
@@ -722,13 +851,10 @@ export function PointCardsSection({
                           onUpdateDecisionReview(d.checklistId, "pending");
                           return;
                         }
-                        if (isChecklistPlaceholderValue(d.summary)) {
-                          setEditingId(`missing-${d.checklistId}`);
-                          setEditValue("");
-                          setChecklistPromptId(d.checklistId);
-                          return;
-                        }
-                        onUpdateDecisionReview(d.checklistId, "approved");
+                        setEditingId(`missing-${d.checklistId}`);
+                        setEditValue(isChecklistPlaceholderValue(d.summary) ? "" : d.summary);
+                        setMissingEvidenceQuote("");
+                        setChecklistPromptId(d.checklistId);
                       }}
                       aria-label={`Approve missing decision ${d.label}`}
                       className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
@@ -745,6 +871,7 @@ export function PointCardsSection({
                       onClick={() => {
                         setEditingId(`missing-${d.checklistId}`);
                         setEditValue(isChecklistPlaceholderValue(d.summary) ? "" : d.summary);
+                        setMissingEvidenceQuote("");
                         setChecklistPromptId(null);
                       }}
                       aria-label={`Edit missing decision ${d.label}`}
@@ -810,41 +937,81 @@ export function PointCardsSection({
                     </span>
                   </div>
 
-                  {isEditing ? (
-                    <div className="space-y-2 my-2">
-                      <label className="sr-only" htmlFor={`edit-approved-chk-${d.checklistId}`}>
-                        Edit confirmed checklist decision
-                      </label>
-                      <input
-                        id={`edit-approved-chk-${d.checklistId}`}
-                        type="text"
-                        value={editValue}
-                        onChange={(e) => setEditValue(e.target.value)}
-                        className="w-full rounded-lg border border-[#00F5D4]/60 bg-[#040A1A] px-3 py-1.5 text-sm text-white"
-                      />
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (editValue.trim() && !isChecklistPlaceholderValue(editValue)) {
-                              onEditDecisionNote(d.checklistId, editValue.trim());
-                            }
-                            setEditingId(null);
-                          }}
-                          className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer"
-                        >
-                          Save update
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingId(null)}
-                          className="cta-ghost rounded-full px-3.5 py-1 text-xs font-medium cursor-pointer"
-                        >
-                          Cancel
-                        </button>
+                  {isEditing ? (() => {
+                    const liveEditMatch = missingEvidenceQuote.trim()
+                      ? verifyQuoteAcrossSources(missingEvidenceQuote.trim(), quoteSources)
+                      : null;
+                    const editVagueCheck = liveEditMatch
+                      ? isVagueOnlyQuote(liveEditMatch.matchedQuote)
+                      : { isVagueOnly: false };
+                    const canSaveEdit =
+                      Boolean(editValue.trim()) &&
+                      !isChecklistPlaceholderValue(editValue) &&
+                      Boolean(liveEditMatch) &&
+                      !editVagueCheck.isVagueOnly;
+
+                    return (
+                      <div className="space-y-2 my-2">
+                        <label className="sr-only" htmlFor={`edit-approved-chk-${d.checklistId}`}>
+                          Edit confirmed checklist decision
+                        </label>
+                        <input
+                          id={`edit-approved-chk-${d.checklistId}`}
+                          type="text"
+                          value={editValue}
+                          onChange={(e) => setEditValue(e.target.value)}
+                          placeholder="Short value, e.g. About 3000 rupees"
+                          className="w-full rounded-lg border border-[#00F5D4]/60 bg-[#040A1A] px-3 py-1.5 text-sm text-white"
+                        />
+                        <textarea
+                          rows={2}
+                          value={missingEvidenceQuote}
+                          onChange={(e) => setMissingEvidenceQuote(e.target.value)}
+                          placeholder="Paste exact wording from the request or client reply"
+                          className="w-full rounded-lg border border-white/20 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
+                        />
+                        {!liveEditMatch ? (
+                          <p className="text-[11px] text-[#FDA4AF]">{UNMATCHED_QUOTE_MESSAGE}</p>
+                        ) : editVagueCheck.isVagueOnly ? (
+                          <p className="text-[11px] text-[#FDE68A]">{VAGUE_QUOTE_MESSAGE}</p>
+                        ) : (
+                          <p className="text-[11px] text-[#4ADE80]">
+                            Verified match in {liveEditMatch.sourceLabel}.
+                          </p>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={!canSaveEdit}
+                            onClick={() => {
+                              if (canSaveEdit) {
+                                onEditDecisionNote(
+                                  d.checklistId,
+                                  editValue.trim(),
+                                  missingEvidenceQuote.trim(),
+                                );
+                                setMissingEvidenceQuote("");
+                                setEditingId(null);
+                              }
+                            }}
+                            className="cta-cyan-solid rounded-full px-3.5 py-1 text-xs cursor-pointer disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            Save update
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMissingEvidenceQuote("");
+                              setEditingId(null);
+                            }}
+                            className="cta-ghost rounded-full px-3.5 py-1 text-xs font-medium cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ) : (
+                    );
+                  })() : (
                     <>
                       <p className="text-sm font-medium text-white">{d.label}</p>
                       <p className="mt-1 text-xs text-[#D6E0F5]">{d.summary}</p>
@@ -866,6 +1033,7 @@ export function PointCardsSection({
                       onClick={() => {
                         setEditingId(`approved-checklist-${d.checklistId}`);
                         setEditValue(d.summary);
+                        setMissingEvidenceQuote("");
                       }}
                       aria-label={`Edit confirmed checklist decision ${d.label}`}
                       className="inline-flex items-center gap-1 rounded-full border border-white/15 px-3 py-1 text-xs font-medium text-[#E2ECFF] hover:border-[#00F5D4] hover:text-[#00F5D4] cursor-pointer"

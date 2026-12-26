@@ -1,13 +1,17 @@
 import { useState } from "react";
 import { AlertCircle, AlertTriangle, Check, Copy, HelpCircle, MessageCircle } from "lucide-react";
 import { composeWhatsAppMessage } from "../services/ranker.ts";
-import type { Question } from "../types.ts";
+import type { ProjectCategory, Question } from "../types.ts";
 
 interface RankedQuestionsPanelProps {
   questions: Question[];
+  category?: ProjectCategory;
 }
 
-export function RankedQuestionsPanel({ questions }: RankedQuestionsPanelProps) {
+export function RankedQuestionsPanel({
+  questions,
+  category = "website",
+}: RankedQuestionsPanelProps) {
   const [copiedQuestions, setCopiedQuestions] = useState(false);
   const [copiedWa, setCopiedWa] = useState(false);
   const [tone, setTone] = useState<"friendly" | "formal">("friendly");
@@ -32,7 +36,7 @@ export function RankedQuestionsPanel({ questions }: RankedQuestionsPanelProps) {
     .map((q, i) => `${i + 1}. [${q.label} · impact ${q.weight}] ${q.question}\n   Why: ${q.whyItMatters}`)
     .join("\n\n");
 
-  const waMessage = composeWhatsAppMessage(questions, tone, limit);
+  const waMessage = composeWhatsAppMessage(questions, tone, limit, category);
 
   return (
     <section

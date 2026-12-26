@@ -504,6 +504,229 @@
   text-underline-offset: 3px;
 }
 
+/* =========================================================
+   Login Page — Animated Agentic AI Environment
+   ========================================================= */
+@keyframes loginWaveA {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(-4%, 10px, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes loginWaveB {
+  0% {
+    transform: translate3d(-2%, 0, 0);
+  }
+  50% {
+    transform: translate3d(3%, -8px, 0);
+  }
+  100% {
+    transform: translate3d(-2%, 0, 0);
+  }
+}
+
+@keyframes loginGradientDrift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(28px, -18px, 0) scale(1.08);
+    opacity: 0.92;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.72;
+  }
+}
+
+@keyframes loginGradientDriftAlt {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.65;
+  }
+  50% {
+    transform: translate3d(-32px, 22px, 0) scale(1.1);
+    opacity: 0.88;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.65;
+  }
+}
+
+@keyframes loginHoloFloatA {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(6px, -12px, 0) rotate(2deg);
+  }
+}
+
+@keyframes loginHoloFloatB {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-8px, 11px, 0) rotate(-2.5deg);
+  }
+}
+
+@keyframes loginParticleFloat {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.85);
+    opacity: 0.15;
+  }
+  35% {
+    opacity: 0.85;
+  }
+  65% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate3d(12px, -34px, 0) scale(1.05);
+    opacity: 0.15;
+  }
+}
+
+@keyframes loginStarTwinkle {
+  0%,
+  100% {
+    opacity: 0.2;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.15);
+  }
+}
+
+@keyframes loginNetPulse {
+  0% {
+    stroke-dashoffset: 180;
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.9;
+  }
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes loginTrailSweep {
+  0% {
+    stroke-dashoffset: 420;
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.7;
+  }
+  80% {
+    opacity: 0.5;
+  }
+  100% {
+    stroke-dashoffset: -420;
+    opacity: 0;
+  }
+}
+
+@keyframes loginBorderGlow {
+  0%,
+  100% {
+    opacity: 0.45;
+    background-position: 0% 50%;
+  }
+  50% {
+    opacity: 0.78;
+    background-position: 100% 50%;
+  }
+}
+
+@keyframes loginCardAuraPulse {
+  0%,
+  100% {
+    opacity: 0.5;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.82;
+    transform: scale(1.03);
+  }
+}
+
+.login-wave-a {
+  animation: loginWaveA 18s ease-in-out infinite;
+}
+
+.login-wave-b {
+  animation: loginWaveB 24s ease-in-out infinite;
+}
+
+.login-glow-drift {
+  animation: loginGradientDrift 16s ease-in-out infinite;
+}
+
+.login-glow-drift-alt {
+  animation: loginGradientDriftAlt 20s ease-in-out infinite;
+}
+
+.login-holo-a {
+  animation: loginHoloFloatA 9.5s ease-in-out infinite;
+}
+
+.login-holo-b {
+  animation: loginHoloFloatB 12s ease-in-out infinite;
+}
+
+.login-particle {
+  animation: loginParticleFloat 10s ease-in-out infinite;
+}
+
+.login-star {
+  animation: loginStarTwinkle 4.8s ease-in-out infinite;
+}
+
+.login-net-pulse {
+  stroke-dasharray: 28 152;
+  animation: loginNetPulse 5.2s linear infinite;
+}
+
+.login-trail-sweep {
+  stroke-dasharray: 110 310;
+  animation: loginTrailSweep 9s linear infinite;
+}
+
+.login-border-aura {
+  background: linear-gradient(
+    125deg,
+    rgba(0, 245, 212, 0.55),
+    rgba(56, 189, 248, 0.16),
+    rgba(139, 92, 246, 0.45),
+    rgba(0, 245, 212, 0.12),
+    rgba(0, 245, 212, 0.55)
+  );
+  background-size: 240% 240%;
+  animation: loginBorderGlow 10s ease-in-out infinite;
+}
+
+.login-card-halo {
+  animation: loginCardAuraPulse 8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animated-grid,
   .orb-float-a,
@@ -521,7 +744,19 @@
   .animate-step-in,
   .animate-quote-pulse,
   .animate-row-flash,
-  .animate-travel-particle {
+  .animate-travel-particle,
+  .login-wave-a,
+  .login-wave-b,
+  .login-glow-drift,
+  .login-glow-drift-alt,
+  .login-holo-a,
+  .login-holo-b,
+  .login-particle,
+  .login-star,
+  .login-net-pulse,
+  .login-trail-sweep,
+  .login-border-aura,
+  .login-card-halo {
     animation: none !important;
   }
   * {

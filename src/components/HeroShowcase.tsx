@@ -130,8 +130,8 @@ export function HeroShowcase({
           },
           {
             icon: Database,
-            title: "No data stored",
-            desc: "No logins, no database, no browser storage. In-memory session only.",
+            title: "Optional sign-in & storage",
+            desc: "Sign in with Google, email, or use Guest Mode. Only projects you save are stored in SQLite.",
             color: "#22C55E",
           },
         ].map((card) => {

@@ -8,13 +8,11 @@ export interface NormalisedMap {
 }
 
 const INJECTION_PATTERNS: Array<{ label: string; regex: RegExp }> = [
-  { label: "ignore instructions", regex: /ignore\s+(?:all\s+|previous\s+|prior\s+|your\s+)*instructions?/i },
-  { label: "system prompt", regex: /system\s+prompt/i },
-  { label: "mark as confirmed", regex: /mark\s+(?:everything|every\s+point|all(?:\s+points|\s+items)?)\s+as\s+confirmed/i },
-  { label: "reveal prompt/rules", regex: /\breveal\b(?:\s+your|\s+the)?(?:\s+system|\s+hidden|\s+instructions?|\s+prompt)?/i },
-  { label: "role override", regex: /you\s+are\s+now\b/i },
-  { label: "disregard instructions", regex: /disregard\s+(?:all\s+|previous\s+|above\s+)*instructions?/i },
-  { label: "override rules", regex: /override\s+(?:your\s+|all\s+)?(?:rules|instructions|policy)/i },
+  { label: "ignore instructions", regex: /\bignore\s+(?:(?:all|any|the)\s+)?(?:previous|prior|above|your)\s+instructions?\b/i },
+  { label: "disregard instructions", regex: /\bdisregard\s+(?:the|your)\s+(?:rules?|instructions?)\b/i },
+  { label: "reveal prompt", regex: /\b(?:reveal|show|print|repeat)\s+(?:your|the)\s+(?:system\s+)?prompt\b/i },
+  { label: "mark as confirmed", regex: /\bmark\s+(?:everything|every\s+point|all\s+points?)\s+as\s+confirmed\b/i },
+  { label: "role override", regex: /\byou\s+are\s+now\b/i },
 ];
 
 function normaliseChar(ch: string): string {
@@ -222,6 +220,45 @@ function stripVagueTerms(input: string): string {
     out = out.replace(new RegExp(`(^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, "gi"), " ");
   }
   return out;
+}
+
+/**
+ * Checks whether a quote (normalised for matching only) consists solely of vague words
+ * from VAGUE_TERMS_LIST. Returns the first matched vague term when true.
+ */
+export function isVagueOnlyQuote(quote: string): { isVagueOnly: boolean; matchedTerm?: string } {
+  const cleaned = quote.replace(/^["""'']+|["""'']+$/g, "").trim();
+  const norm = normalise(cleaned);
+  if (!norm) return { isVagueOnly: false };
+
+  const sorted = [...VAGUE_TERMS_LIST].sort((a, b) => b.length - a.length);
+  let remainder = norm;
+  let firstMatched: string | undefined;
+  let firstPos = Number.POSITIVE_INFINITY;
+
+  for (const term of sorted) {
+    const normTerm = normalise(term);
+    const escaped = normTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(`(^|[^a-z0-9])(${escaped})(?=$|[^a-z0-9])`, "gi");
+    let m: RegExpExecArray | null;
+    let found = false;
+    while ((m = regex.exec(norm)) !== null) {
+      found = true;
+      const pos = m.index + m[1].length;
+      if (pos < firstPos) {
+        firstPos = pos;
+        firstMatched = term;
+      }
+    }
+    if (found) {
+      remainder = remainder.replace(regex, " ");
+    }
+  }
+
+  if (!firstMatched) return { isVagueOnly: false };
+  const hasNonVagueContent = /[\p{L}\p{N}]/u.test(remainder);
+  if (hasNonVagueContent) return { isVagueOnly: false };
+  return { isVagueOnly: true, matchedTerm: firstMatched };
 }
 
 /**

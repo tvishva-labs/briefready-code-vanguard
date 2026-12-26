@@ -1,4 +1,4 @@
-import { WEBSITE_CHECKLIST } from "../data/checklist.ts";
+import { CATEGORY_LABELS, getChecklistForCategory } from "../data/checklist.ts";
 import {
   buildAssumptionGuard,
   createInitialSubFields,
@@ -8,7 +8,15 @@ import {
 } from "./brief.ts";
 import { runFallbackAnalysis } from "./fallback.ts";
 import {
+  collectPageNames,
+  createChangedDecisionIssue,
+  detectDeterministicIssues,
+  getOpenContradictionChecklistIds,
+  verifyAiConflictSuggestions,
+} from "./conflicts.ts";
+import {
   correctQuotesWithGemini,
+  detectConflictsWithGemini,
   extractPointsWithGemini,
   extractReplyWithGemini,
   GeminiServiceError,
@@ -16,10 +24,10 @@ import {
 import { rankQuestions } from "./ranker.ts";
 import { calculateReadiness } from "./readiness.ts";
 import {
-  assessClarificationEvidence,
   detectInjectionMatches,
   findVagueHighlights,
   isPointInjectionLike,
+  isVagueOnlyQuote,
   normalise,
   type QuoteSource,
   validateEvidence,
@@ -34,8 +42,15 @@ import type {
   ChecklistItem,
   Decision,
   DecisionState,
+  HistoryEventType,
+  IssueResolution,
   Point,
+  ProjectCategory,
+  ProjectHistoryEvent,
+  ProjectIssue,
+  RawConflictSuggestion,
   RawExtractionResult,
+  RawReplyExtractionResult,
   ReviewStatus,
   SubFieldKey,
   SubFieldState,
@@ -74,16 +89,26 @@ export interface OrchestratorCallbacks {
   onRateLimitWait?: (retryAfterSeconds: number, message: string) => Promise<void>;
 }
 
-export function retrieveChecklist(projectType: string): ChecklistItem[] {
-  if (projectType.toLowerCase().includes("website")) {
-    return WEBSITE_CHECKLIST;
+export function retrieveChecklist(projectTypeOrCategory: ProjectCategory | string): ChecklistItem[] {
+  const lower = String(projectTypeOrCategory || "").toLowerCase();
+  if (lower === "mobile_app" || lower.includes("mobile app")) {
+    return getChecklistForCategory("mobile_app");
+  }
+  if (lower === "ecommerce" || lower.includes("e-commerce") || lower.includes("ecommerce")) {
+    return getChecklistForCategory("ecommerce");
+  }
+  if (lower === "website" || lower.includes("website")) {
+    return getChecklistForCategory("website");
   }
   return [];
 }
 
-function normalizeChecklistId(raw: string | null | undefined): ChecklistId | null {
+function normalizeChecklistId(
+  raw: string | null | undefined,
+  category: ProjectCategory = "website",
+): ChecklistId | null {
   if (!raw) return null;
-  const valid = WEBSITE_CHECKLIST.some((c) => c.id === raw);
+  const valid = getChecklistForCategory(category).some((c) => c.id === raw);
   return valid ? (raw as ChecklistId) : null;
 }
 
@@ -94,26 +119,115 @@ function formatDecisionStatus(state: DecisionState, summary?: string): string {
   return "To be confirmed";
 }
 
+/**
+ * J1: Downgrades any verified requirement point whose quote consists solely of vague words
+ * to kind "unclear", preserving its verified quote and highlight span.
+ */
+export function downgradeVagueOnlyPoints(points: Point[]): Point[] {
+  return points.map((pt) => {
+    if (pt.kind !== "requirement" || !pt.quoteVerified) return pt;
+    const vagueCheck = isVagueOnlyQuote(pt.quote);
+    if (!vagueCheck.isVagueOnly || !vagueCheck.matchedTerm) return pt;
+    return {
+      ...pt,
+      originalKind: pt.originalKind ?? "requirement",
+      kind: "unclear",
+      reason: `Vague term: ${vagueCheck.matchedTerm} has no measurable meaning`,
+      vagueTerms: Array.from(new Set([...pt.vagueTerms, vagueCheck.matchedTerm])),
+      needsHumanReview: true,
+    };
+  });
+}
+
+/**
+ * Rewrites a title/value for a Confirmed card so it never contains the word "Unclear".
+ */
+export function sanitizeConfirmedTitle(raw: string): string {
+  const cleaned = raw
+    .replace(/\bunclear\b\s*[:\-–—]?\s*/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s:,\-–—]+|[\s:,\-–—]+$/g, "")
+    .trim();
+  if (!cleaned) return "Confirmed detail";
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+/**
+ * Checks whether an Unclear point has been resolved by a Confirmed decision for the
+ * same checklist item (e.g. from a verified client reply).
+ */
+export function isUnclearPointResolved(
+  pt: Point,
+  decisions: Decision[],
+): { resolved: boolean; value?: string; source?: string } {
+  if (pt.kind !== "unclear" && pt.quoteVerified) {
+    return { resolved: false };
+  }
+  if (pt.resolvedByValue && pt.resolvedBySource) {
+    return {
+      resolved: true,
+      value: pt.resolvedByValue,
+      source: pt.resolvedBySource,
+    };
+  }
+  if (pt.checklistId) {
+    const matching = decisions.find(
+      (d) =>
+        d.checklistId === pt.checklistId &&
+        (d.state === "confirmed" || d.state === "not_required"),
+    );
+    if (matching) {
+      return {
+        resolved: true,
+        value: matching.summary,
+        source: matching.sourceLabel,
+      };
+    }
+  }
+  return { resolved: false };
+}
+
 function syncSubFieldsFromPoints(
-  existing: Record<SubFieldKey, SubFieldState>,
+  existing: Partial<Record<SubFieldKey, SubFieldState>>,
   points: Point[],
-): Record<SubFieldKey, SubFieldState> {
-  const next: Record<SubFieldKey, SubFieldState> = { ...existing };
+  category: ProjectCategory = "website",
+): Partial<Record<SubFieldKey, SubFieldState>> {
+  const next: Partial<Record<SubFieldKey, SubFieldState>> = { ...existing };
 
   const subFieldResolvedAt = new Map<SubFieldKey, number>();
 
+  // Track request-level unresolved conflict flags so sibling requirement points
+  // (e.g. shop/blog/careers/gallery) do not mask an explicit contradiction on the same checklist item.
+  const conflictReasonByChecklist = new Map<ChecklistId, string>();
+  for (const p of points) {
+    if (
+      p.reviewStatus !== "rejected" &&
+      p.checklistId &&
+      !p.sourceId.startsWith("reply-") &&
+      p.kind === "unclear" &&
+      p.reason &&
+      /\b(conflict|contradict)/i.test(p.reason) &&
+      !conflictReasonByChecklist.has(p.checklistId)
+    ) {
+      conflictReasonByChecklist.set(p.checklistId, p.reason);
+    }
+  }
+
   for (const p of points) {
     if (p.reviewStatus === "rejected" || !p.checklistId) continue;
-    // Skip raw points auto-added by updateFromReply so initial sync doesn't clobber replies,
-    // while still syncing user-verified clarifications that quoted a client reply.
     if (p.sourceId.startsWith("reply-") && !p.clarifiedByUser) continue;
 
-    const isConfirmed = p.kind !== "unclear" && p.quoteVerified;
+    const hasRequestConflict =
+      !p.sourceId.startsWith("reply-") && conflictReasonByChecklist.has(p.checklistId);
+    const isConfirmed = p.kind !== "unclear" && p.quoteVerified && !hasRequestConflict;
     const targetState: DecisionState = isConfirmed ? "confirmed" : "unclear";
-    const valueText = isConfirmed ? (p.clarifiedValue || p.text) : (p.reason || p.text);
+    const valueText = isConfirmed
+      ? (p.clarifiedValue || p.text)
+      : (hasRequestConflict ? conflictReasonByChecklist.get(p.checklistId)! : (p.reason || p.text));
 
     const mapToSubField = (key: SubFieldKey) => {
       const current = next[key];
+      if (!current) return;
       const existingResolvedAt = subFieldResolvedAt.get(key) ?? 0;
 
       if (p.clarifiedByUser && isConfirmed) {
@@ -132,10 +246,9 @@ function syncSubFieldsFromPoints(
         return;
       }
 
-      // Do not overwrite confirmed reply data, user-verified clarifications, or downgrade confirmed with unclear
       if (current.updatedAtReply) return;
       if (existingResolvedAt > 0) return;
-      if (current.state === "confirmed" && targetState === "unclear") return;
+      if (current.state === "confirmed" && targetState === "unclear" && !hasRequestConflict) return;
       next[key] = {
         ...current,
         state: targetState,
@@ -148,14 +261,9 @@ function syncSubFieldsFromPoints(
       };
     };
 
-    if (p.checklistId === "budget") mapToSubField("budget");
-    if (p.checklistId === "deadline") mapToSubField("deadline");
-    if (p.checklistId === "pages") mapToSubField("pages");
-    if (p.checklistId === "style_reference") mapToSubField("style_reference");
-    if (p.checklistId === "hosting_domain") mapToSubField("hosting_domain");
     if (p.checklistId === "content_provider") {
       const lower = `${p.text} ${p.quote}`.toLowerCase();
-      const mentionsImages = /photo|image|picture|media|screenshot/.test(lower);
+      const mentionsImages = /photo|image|picture|media|screenshot|icon/.test(lower);
       const mentionsText = /\b(text|copy|description|content|writing)\b/.test(lower);
       if (mentionsImages && !mentionsText) {
         mapToSubField("product_images");
@@ -165,8 +273,10 @@ function syncSubFieldsFromPoints(
         mapToSubField("product_images");
         if (mentionsText) mapToSubField("product_text");
       }
+      continue;
     }
-    if (p.checklistId === "order_fulfilment_payment") {
+
+    if (category === "website" && p.checklistId === "order_fulfilment_payment") {
       const lower = `${p.text} ${p.quote}`.toLowerCase();
       const mentionsPayment = /\b(pay|payment|upi|card|cod|cash|donate|donation)\b/.test(lower);
       const mentionsFulfil = /\b(pickup|pick-up|delivery|deliver|shipping|ship|store pickup)\b/.test(lower);
@@ -175,22 +285,86 @@ function syncSubFieldsFromPoints(
       if (!mentionsPayment && !mentionsFulfil) {
         mapToSubField("order_fulfilment");
       }
+      continue;
+    }
+
+    mapToSubField(p.checklistId as SubFieldKey);
+  }
+
+  // Phase 2.1: Aggregate distinct confirmed page requirements instead of overwriting with the last point.
+  if (category === "website" && next.pages && !next.pages.updatedAtReply) {
+    const { names: pageNames, pointIds: pagePointIds } = collectPageNames(points);
+    const hasPagesConflict = conflictReasonByChecklist.has("pages");
+    if (pageNames.length > 0) {
+      const aggregated = pageNames.join(", ");
+      const firstPagePoint = points.find((p) => p.id === pagePointIds[0]);
+      if (hasPagesConflict) {
+        next.pages = {
+          ...next.pages,
+          state: "unclear",
+          value: `${conflictReasonByChecklist.get("pages")!} (Requested pages: ${aggregated})`,
+          quote: firstPagePoint?.quote,
+          sourceLabel: firstPagePoint?.sourceLabel || "Request",
+          sourceId: firstPagePoint?.sourceId || "request",
+          quoteVerified: true,
+          needsHumanReview: true,
+        };
+      } else {
+        next.pages = {
+          ...next.pages,
+          state: "confirmed",
+          value: aggregated,
+          quote: firstPagePoint?.quote,
+          sourceLabel: firstPagePoint?.sourceLabel || "Request",
+          sourceId: firstPagePoint?.sourceId || "request",
+          quoteVerified: true,
+          needsHumanReview: false,
+        };
+      }
     }
   }
 
   return next;
 }
 
+function appendHistoryEvent(
+  events: ProjectHistoryEvent[] | undefined,
+  eventType: HistoryEventType,
+  details: {
+    decisionId?: string | null;
+    oldValue?: string | null;
+    newValue?: string | null;
+    sourceQuote?: string | null;
+    sourceLabel?: string | null;
+  } = {},
+): ProjectHistoryEvent[] {
+  return [
+    ...(events ?? []),
+    {
+      eventType,
+      decisionId: details.decisionId ?? null,
+      oldValue: details.oldValue ?? null,
+      newValue: details.newValue ?? null,
+      sourceQuote: details.sourceQuote ?? null,
+      sourceLabel: details.sourceLabel ?? null,
+      createdAt: new Date().toISOString(),
+    },
+  ];
+}
+
 export function buildDecisionsFromState(
   points: Point[],
-  subFields: Record<SubFieldKey, SubFieldState>,
+  subFields: Partial<Record<SubFieldKey, SubFieldState>>,
   checklistApprovals: Partial<Record<ChecklistId, ChecklistApprovalRecord>> = {},
   dismissedChecklistIds: ChecklistId[] = [],
+  category: ProjectCategory = "website",
+  blockedChecklistIds: Set<ChecklistId> = new Set(),
 ): Decision[] {
   const activePoints = points.filter((p) => p.reviewStatus !== "rejected");
   const dismissedSet = new Set(dismissedChecklistIds);
+  const checklist = getChecklistForCategory(category);
 
-  return WEBSITE_CHECKLIST.map((item) => {
+  return checklist.map((item) => {
     const relatedPoints = activePoints.filter((p) => p.checklistId === item.id);
     const evidenceIds = relatedPoints.map((p) => p.id);
     const needsReview = relatedPoints.some((p) => p.needsHumanReview);
@@ -200,6 +374,28 @@ export function buildDecisionsFromState(
       : allApproved
         ? "approved"
         : "pending";
+
+    // Phase 2.8: An unresolved blocking contradiction prevents confirmation.
+    if (blockedChecklistIds.has(item.id)) {
+      const sfVal = subFields[item.id as SubFieldKey]?.value;
+      const summary =
+        sfVal && sfVal !== "To be confirmed" && /conflict|contradict/i.test(sfVal)
+          ? sfVal
+          : relatedPoints.find((p) => p.reason && /conflict|contradict/i.test(p.reason))?.reason ||
+            "Unresolved contradiction — human decision required";
+      return {
+        checklistId: item.id,
+        label: item.label,
+        weight: item.weight,
+        state: "unclear",
+        summary,
+        sourceLabel: relatedPoints[0]?.sourceLabel || "Conflict check",
+        evidencePointIds: evidenceIds,
+        needsHumanReview: true,
+        reviewStatus: "pending",
+        reason: summary,
+      };
+    }
 
     // Built-in checklist approval (explicitly requires no source quote)
     const approval = checklistApprovals[item.id];
@@ -221,16 +417,20 @@ export function buildDecisionsFromState(
       const op = subFields.online_payment;
       const of = subFields.order_fulfilment;
       const pap = subFields.payment_at_pickup;
-      const resolvedCount = [op, of, pap].filter(
+      const group = [op, of, pap].filter((s): s is SubFieldState => Boolean(s));
+      const resolvedCount = group.filter(
         (s) => s.state === "confirmed" || s.state === "not_required",
       ).length;
-      const hasUnclear = [op, of, pap].some((s) => s.state === "unclear");
+      const hasUnclear = group.some((s) => s.state === "unclear");
 
-      if (resolvedCount >= 2 || (of.state === "confirmed" && (op.state === "confirmed" || op.state === "not_required"))) {
+      if (
+        resolvedCount >= 2 ||
+        (of?.state === "confirmed" && (op?.state === "confirmed" || op?.state === "not_required"))
+      ) {
         const parts = [
-          `Online payment: ${op.state === "missing" ? "To be confirmed" : op.value}`,
-          `Fulfilment: ${of.state === "missing" ? "To be confirmed" : of.value}`,
-          `Payment at pickup: ${pap.state === "missing" ? "To be confirmed" : pap.value}`,
+          `Online payment: ${!op || op.state === "missing" ? "To be confirmed" : op.value}`,
+          `Fulfilment: ${!of || of.state === "missing" ? "To be confirmed" : of.value}`,
+          `Payment at pickup: ${!pap || pap.state === "missing" ? "To be confirmed" : pap.value}`,
         ];
         return {
           checklistId: item.id,
@@ -238,14 +438,14 @@ export function buildDecisionsFromState(
           weight: item.weight,
           state: "confirmed",
           summary: parts.join(" · "),
-          sourceLabel: of.sourceLabel || op.sourceLabel || "Request",
+          sourceLabel: of?.sourceLabel || op?.sourceLabel || "Request",
           evidencePointIds: evidenceIds,
-          needsHumanReview: needsReview || Boolean(of.needsHumanReview || op.needsHumanReview),
+          needsHumanReview: needsReview || Boolean(of?.needsHumanReview || op?.needsHumanReview),
           reviewStatus,
         };
       }
       if (resolvedCount === 1) {
-        const chosen = [op, of, pap].find((s) => s.state === "confirmed" || s.state === "not_required")!;
+        const chosen = group.find((s) => s.state === "confirmed" || s.state === "not_required")!;
         return {
           checklistId: item.id,
           label: item.label,
@@ -287,10 +487,10 @@ export function buildDecisionsFromState(
     if (item.id === "content_provider") {
       const imgs = subFields.product_images;
       const txt = subFields.product_text;
-      const imgOk = imgs.state === "confirmed" || imgs.state === "not_required";
-      const txtOk = txt.state === "confirmed" || txt.state === "not_required";
+      const imgOk = Boolean(imgs && (imgs.state === "confirmed" || imgs.state === "not_required"));
+      const txtOk = Boolean(txt && (txt.state === "confirmed" || txt.state === "not_required"));
 
-      if (imgOk && txtOk) {
+      if (imgOk && txtOk && imgs && txt) {
         return {
           checklistId: item.id,
           label: item.label,
@@ -309,8 +509,8 @@ export function buildDecisionsFromState(
           label: item.label,
           weight: item.weight,
           state: "unclear",
-          summary: `Images: ${imgOk ? imgs.value : "To be confirmed"} · Text: ${txtOk ? txt.value : "To be confirmed"}`,
-          sourceLabel: (imgOk ? imgs.sourceLabel : txt.sourceLabel) || "Request",
+          summary: `Images: ${imgOk && imgs ? imgs.value : "To be confirmed"} · Text: ${txtOk && txt ? txt.value : "To be confirmed"}`,
+          sourceLabel: (imgOk ? imgs?.sourceLabel : txt?.sourceLabel) || "Request",
           evidencePointIds: evidenceIds,
           needsHumanReview: needsReview,
           reviewStatus,
@@ -319,7 +519,7 @@ export function buildDecisionsFromState(
             : "Text confirmed, but product images are still To be confirmed.",
         };
       }
-      if (imgs.state === "unclear" || txt.state === "unclear") {
+      if (imgs?.state === "unclear" || txt?.state === "unclear") {
         return {
           checklistId: item.id,
           label: item.label,
@@ -420,10 +620,10 @@ export interface ResolveUnclearResult {
 }
 
 /**
- * Dynamic resolver for ANY unclear decision (checklist-mapped or unmapped).
- * Preserves the original client wording and original source quote, validates the
- * evidence quote strictly across the original request and all client replies, and
- * promotes the item to Confirmed ONLY when verified, concrete, supported, and approved.
+ * Handles edits and "Mark as reviewed" on an Unclear card.
+ * Per K1: Approve, Save & approve, and Edit on an Unclear card NEVER promote it to Confirmed
+ * and NEVER add unverified text to the brief. An Unclear card becomes Confirmed ONLY via
+ * a verified client reply in updateFromReply.
  */
 export function resolveUnclearPoint(
   state: AgentState,
@@ -437,68 +637,12 @@ export function resolveUnclearPoint(
 
   const originalText = target.originalText ?? target.text;
   const originalQuote = target.originalQuote ?? target.quote;
-  const clarifiedValue = input.clarifiedValue.trim();
+  const noteText = input.clarifiedValue.trim();
   const evidenceQuote = input.evidenceQuote.trim();
   const sources = buildQuoteSources(state);
 
-  const match = evidenceQuote ? verifyQuoteAcrossSources(evidenceQuote, sources) : null;
-
-  if (!match) {
-    const feedback = evidenceQuote
-      ? "Evidence quote could not be matched verbatim in the original request or any client reply. Use exact client wording or add a Client Reply first."
-      : "An exact evidence quote from the original request or a client reply is required before confirming.";
-    const nextPoints = state.points.map((p) =>
-      p.id === pointId
-        ? {
-            ...p,
-            kind: "unclear" as const,
-            originalText,
-            originalQuote,
-            clarifiedValue: clarifiedValue || p.clarifiedValue,
-            draftEvidenceQuote: evidenceQuote,
-            reason: input.reason !== undefined ? input.reason : p.reason,
-            clarificationFeedback: feedback,
-            reviewStatus: "pending" as ReviewStatus,
-          }
-        : p,
-    );
-    return {
-      nextState: recalculateState(state, { points: nextPoints }),
-      resolved: false,
-      feedback,
-    };
-  }
-
-  const assessment = assessClarificationEvidence(clarifiedValue, match.matchedQuote);
-  if (!assessment.supported) {
-    const feedback =
-      assessment.reason ||
-      "This clarification is still ambiguous or unsupported by the evidence quote.";
-    const nextPoints = state.points.map((p) =>
-      p.id === pointId
-        ? {
-            ...p,
-            kind: "unclear" as const,
-            originalText,
-            originalQuote,
-            clarifiedValue,
-            draftEvidenceQuote: match.matchedQuote,
-            reason: input.reason !== undefined ? input.reason : p.reason,
-            clarificationFeedback: feedback,
-            reviewStatus: "pending" as ReviewStatus,
-          }
-        : p,
-    );
-    return {
-      nextState: recalculateState(state, { points: nextPoints }),
-      resolved: false,
-      feedback,
-    };
-  }
-
-  // Verified and supported, but user saved a draft without approving yet
+  // Save draft: always allowed, stores text only as unverified note, never touches brief/status.
   if (!input.approve) {
-    const feedback = `Evidence verified in ${match.sourceLabel}. Click Approve to confirm and add to the brief.`;
     const nextPoints = state.points.map((p) =>
       p.id === pointId
         ? {
@@ -506,68 +650,69 @@ export function resolveUnclearPoint(
             kind: "unclear" as const,
             originalText,
             originalQuote,
-            clarifiedValue,
-            draftEvidenceQuote: match.matchedQuote,
+            userNote: noteText || p.userNote,
+            draftEvidenceQuote: evidenceQuote || undefined,
             reason: input.reason !== undefined ? input.reason : p.reason,
-            clarificationFeedback: feedback,
-            reviewStatus: "pending" as ReviewStatus,
+            clarificationFeedback: undefined,
           }
         : p,
     );
     return {
-      nextState: recalculateState(state, { points: nextPoints }),
+      nextState: { ...state, points: nextPoints },
+      resolved: false,
+    };
+  }
+
+  // "Save & approve" with an evidence quote must match verbatim in Request or a Client reply.
+  const match = evidenceQuote ? verifyQuoteAcrossSources(evidenceQuote, sources) : null;
+  if (!match) {
+    const feedback =
+      "This wording is not in the client's messages, so it can't be confirmed. Use the client's exact words, or paste their reply.";
+    const nextPoints = state.points.map((p) =>
+      p.id === pointId
+        ? {
+            ...p,
+            kind: "unclear" as const,
+            originalText,
+            originalQuote,
+            userNote: noteText || p.userNote,
+            draftEvidenceQuote: evidenceQuote || undefined,
+            reason: input.reason !== undefined ? input.reason : p.reason,
+            clarificationFeedback: feedback,
+          }
+        : p,
+    );
+    return {
+      nextState: { ...state, points: nextPoints },
       resolved: false,
       feedback,
     };
   }
 
-  // Verified, concrete, supported, and explicitly approved -> promote to Confirmed
-  const resolvedAt = Date.now();
-  const targetKind = target.originalKind === "context_fact" ? "context_fact" : "requirement";
+  // Even when the quote matches verbatim, an Unclear card is NEVER promoted by approving;
+  // it is only marked "Reviewed" and any user text is kept as an unverified note outside the brief.
   const nextPoints = state.points.map((p) =>
     p.id === pointId
       ? {
           ...p,
-          originalKind: p.originalKind ?? "unclear",
+          kind: "unclear" as const,
           originalText,
           originalQuote,
-          kind: targetKind as Point["kind"],
-          text: clarifiedValue,
-          clarifiedValue,
-          quote: match.matchedQuote,
-          draftEvidenceQuote: undefined,
-          sourceId: match.sourceId,
-          sourceLabel: match.sourceLabel,
-          quoteVerified: true,
-          quoteSpan: match.span,
-          needsHumanReview: false,
-          reviewStatus: "approved" as ReviewStatus,
-          clarifiedByUser: true,
+          userNote: noteText || p.userNote,
+          draftEvidenceQuote: match.matchedQuote !== originalQuote ? match.matchedQuote : undefined,
+          reason: input.reason !== undefined ? input.reason : p.reason,
           clarificationFeedback: undefined,
-          resolvedAt,
+          reviewStatus: "approved" as ReviewStatus,
         }
       : p,
   );
 
-  const briefFieldKey = getBriefFieldKeyForChecklist(target.checklistId, target.id);
-  const changedKeys = Array.from(
-    new Set([
-      ...(target.checklistId ? [target.checklistId] : []),
-      briefFieldKey,
-    ]),
-  );
-
-  const recalculated = recalculateState(state, {
-    points: nextPoints,
-    changedFieldKeys: changedKeys,
-  });
-
-  const matchedCount = recalculated.points.filter((p) => p.quoteVerified).length;
+  const recalculated = recalculateState(state, { points: nextPoints });
   const step: AgentStep = {
     id: recalculated.steps.length + 1,
-    tool: "resolveUnclear",
-    summary: `Resolved unclear item → Confirmed (${match.sourceLabel} verified) · Readiness now ${recalculated.readiness.score}/100`,
-    detail: `Original: "${originalText}" → Confirmed: "${clarifiedValue}"`,
+    tool: "reviewUnclear",
+    summary: `Marked unclear item as Reviewed (stays Unclear and out of the brief until clarified by a client reply)`,
+    detail: originalText,
     elapsedMs: 1,
     status: "ok",
   };
@@ -576,14 +721,8 @@ export function resolveUnclearPoint(
     nextState: {
       ...recalculated,
       steps: [...recalculated.steps, step],
-      verification: {
-        ...recalculated.verification,
-        totalSpans: recalculated.points.length,
-        matchedSpans: matchedCount,
-        failedSpans: recalculated.points.length - matchedCount,
-      },
     },
-    resolved: true,
+    resolved: false,
   };
 }
 
@@ -596,19 +735,22 @@ export function isChecklistPlaceholderValue(value: string): boolean {
 export interface UpdateChecklistDecisionInput {
   action: "approve" | "edit" | "reject" | "reset";
   value?: string;
+  evidenceQuote?: string;
 }
 
 export interface UpdateChecklistDecisionResult {
   nextState: AgentState;
   approved: boolean;
   needsValue?: boolean;
+  needsQuote?: boolean;
+  isVague?: boolean;
   feedback?: string;
 }
 
 /**
- * Single dynamic handler for ALL built-in checklist decisions (no source quote required).
- * Updates canonical checklistApprovals, subFields, decisions, Confirmed Values table,
- * Editable Brief, Markdown Brief (preserving unrelated manual edits), Readiness, and Ranked Questions.
+ * Single dynamic handler for Missing / checklist decisions.
+ * Per K3: A Missing card becomes Confirmed ONLY when the user adds a quote found
+ * verbatim in the request or a client reply AND the quote is not vague words only.
  */
 export function updateChecklistDecision(
   state: AgentState,
@@ -662,23 +804,47 @@ export function updateChecklistDecision(
     };
   }
 
-  // approve or edit -> use provided value or the decision's existing non-placeholder value
+  // approve or edit -> require a concrete value AND a verbatim non-vague quote
   const candidateValue = (input.value !== undefined ? input.value : existingDecision.summary).trim();
   if (isChecklistPlaceholderValue(candidateValue)) {
     return {
       nextState: state,
       approved: false,
       needsValue: true,
-      feedback: "Enter a confirmed value before approving this checklist decision.",
+      feedback: "Enter a confirmed value before confirming this decision.",
     };
   }
 
-  const isNotRequired = /^not\s*(?:required|needed|applicable)$/i.test(candidateValue);
+  const evidenceQuote = (input.evidenceQuote ?? "").trim();
+  const sources = buildQuoteSources(state);
+  const match = evidenceQuote ? verifyQuoteAcrossSources(evidenceQuote, sources) : null;
+  if (!match) {
+    return {
+      nextState: state,
+      approved: false,
+      needsQuote: true,
+      feedback:
+        "This wording is not in the client's messages, so it can't be confirmed. Use the client's exact words, or paste their reply.",
+    };
+  }
+
+  const vagueCheck = isVagueOnlyQuote(match.matchedQuote);
+  if (vagueCheck.isVagueOnly) {
+    return {
+      nextState: state,
+      approved: false,
+      isVague: true,
+      feedback: "This wording is too vague to confirm. Ask the client for specifics.",
+    };
+  }
+
+  const cleanValue = sanitizeConfirmedTitle(candidateValue);
+  const isNotRequired = /^not\s*(?:required|needed|applicable)$/i.test(cleanValue);
   nextApprovals[checklistId] = {
     checklistId,
-    value: candidateValue,
+    value: cleanValue,
     state: isNotRequired ? "not_required" : "confirmed",
-    sourceLabel: "Checklist (approved)",
+    sourceLabel: match.sourceLabel,
     reviewStatus: "approved",
     updatedAt: Date.now(),
   };
@@ -693,7 +859,7 @@ export function updateChecklistDecision(
   const step: AgentStep = {
     id: recalculated.steps.length + 1,
     tool: "approveChecklistDecision",
-    summary: `Approved checklist decision "${existingDecision.label}": ${candidateValue} · Readiness now ${recalculated.readiness.score}/100`,
+    summary: `Confirmed "${existingDecision.label}": ${cleanValue} (${match.sourceLabel} verified) · Readiness now ${recalculated.readiness.score}/100`,
     elapsedMs: 1,
     status: "ok",
   };
@@ -709,19 +875,20 @@ export function updateChecklistDecision(
 
 export function recalculateState(state: AgentState, overrides?: Partial<AgentState>): AgentState {
   const merged = { ...state, ...overrides };
+  const category: ProjectCategory = merged.category ?? "website";
   const checklistApprovals = merged.checklistApprovals ?? {};
   const dismissedChecklistIds = merged.dismissedChecklistIds ?? [];
 
-  const rebuiltSubFields = overrides?.subFields
+  const rebuiltSubFields: Partial<Record<SubFieldKey, SubFieldState>> = overrides?.subFields
     ? { ...overrides.subFields }
-    : syncSubFieldsFromPoints(createInitialSubFields(), merged.points);
+    : syncSubFieldsFromPoints(createInitialSubFields(category), merged.points, category);
 
   // Preserve reply-sourced subFields ONLY when not overridden by a newer user-verified clarification
   if (!overrides?.subFields) {
     (Object.keys(state.subFields) as SubFieldKey[]).forEach((k) => {
       const prevSub = state.subFields[k];
       const rebuiltSub = rebuiltSubFields[k];
-      if (!prevSub.updatedAtReply) return;
+      if (!prevSub || !rebuiltSub || !prevSub.updatedAtReply) return;
       const userOverrode =
         rebuiltSub.state === "confirmed" &&
         merged.points.some(
@@ -740,49 +907,61 @@ export function recalculateState(state: AgentState, overrides?: Partial<AgentSta
   }
 
   // Propagate approved single-subField checklist decisions dynamically into subFields
-  // so AssumptionGuard and downstream checks stay strictly in sync.
   (Object.keys(checklistApprovals) as ChecklistId[]).forEach((cid) => {
     const approval = checklistApprovals[cid];
     if (!approval || approval.reviewStatus !== "approved" || !approval.value.trim()) return;
     const matchingKeys = (Object.keys(rebuiltSubFields) as SubFieldKey[]).filter(
-      (k) => rebuiltSubFields[k].checklistId === cid,
+      (k) => rebuiltSubFields[k]?.checklistId === cid,
     );
     if (matchingKeys.length === 1) {
       const key = matchingKeys[0];
-      rebuiltSubFields[key] = {
-        ...rebuiltSubFields[key],
-        state: approval.state,
-        value: approval.value.trim(),
-        sourceLabel: approval.sourceLabel,
-        sourceId: "checklist-approved",
-        quoteVerified: false,
-        needsHumanReview: false,
-      };
+      const existing = rebuiltSubFields[key];
+      if (existing) {
+        rebuiltSubFields[key] = {
+          ...existing,
+          state: approval.state,
+          value: approval.value.trim(),
+          sourceLabel: approval.sourceLabel,
+          sourceId: "checklist-approved",
+          quoteVerified: false,
+          needsHumanReview: false,
+        };
+      }
     }
   });
+
+  const sources = buildQuoteSources({ originalText: merged.originalText, replies: merged.replies });
+  const issues =
+    overrides?.issues !== undefined
+      ? overrides.issues
+      : detectDeterministicIssues(category, sources, merged.points, rebuiltSubFields, merged.issues ?? []);
+  const blockedIds = getOpenContradictionChecklistIds(issues);
 
   const decisions = buildDecisionsFromState(
     merged.points,
     rebuiltSubFields,
     checklistApprovals,
     dismissedChecklistIds,
+    category,
+    blockedIds,
   );
-  // Preserve reviewStatus: "rejected" on dismissed missing items without accidentally confirming them
   const dismissedSet = new Set(dismissedChecklistIds);
   const syncedDecisions = decisions.map((d) =>
     d.state === "missing" && dismissedSet.has(d.checklistId)
       ? { ...d, reviewStatus: "rejected" as ReviewStatus }
       : d,
   );
-  const questions = rankQuestions(syncedDecisions);
-  const readiness = calculateReadiness(syncedDecisions);
-  const deliverables = generateDeliverables(merged.points, state.deliverables);
-  const assumptions = buildAssumptionGuard(merged.originalText, merged.points, rebuiltSubFields);
+  const questions = rankQuestions(syncedDecisions, category, issues);
+  const readiness = calculateReadiness(syncedDecisions, category, issues);
+  const deliverables = generateDeliverables(merged.points, state.deliverables, blockedIds);
+  const assumptions = buildAssumptionGuard(merged.originalText, merged.points, rebuiltSubFields, category);
   const generated = generateBrief(
     merged.projectType,
     merged.points,
     rebuiltSubFields,
     checklistApprovals,
+    category,
+    blockedIds,
   );
   const syncedBriefText = syncMarkdownBrief(
     merged.briefText,
@@ -796,6 +975,7 @@ export function recalculateState(state: AgentState, overrides?: Partial<AgentSta
 
   return {
     ...merged,
+    category,
     checklistApprovals,
     dismissedChecklistIds,
     subFields: rebuiltSubFields,
@@ -806,6 +986,177 @@ export function recalculateState(state: AgentState, overrides?: Partial<AgentSta
     assumptions,
     briefFields: generated.fields,
     briefText: syncedBriefText,
+    issues,
+  };
+}
+
+/**
+ * Resolves a contradiction, tension, dependency, or changed_decision issue via human action.
+ * Updates underlying state, brief, readiness, ranked questions, deliverables, and history.
+ */
+export function resolveProjectIssue(
+  state: AgentState,
+  issueId: string,
+  action: IssueResolution["choice"],
+  customValue?: string,
+): AgentState {
+  const issues = state.issues ?? [];
+  const target = issues.find((i) => i.id === issueId);
+  if (!target) return state;
+
+  const now = Date.now();
+  const nextApprovals: Partial<Record<ChecklistId, ChecklistApprovalRecord>> = {
+    ...(state.checklistApprovals ?? {}),
+  };
+  let nextPoints = [...state.points];
+  const nextSubFields: Partial<Record<SubFieldKey, SubFieldState>> = { ...state.subFields };
+  let resolvedValue: string | undefined;
+  let nextHistory = state.historyEvents ?? [];
+
+  const targetCid = target.targetChecklistId ?? target.involvedDecisionIds[0];
+  const targetSf = target.targetSubField;
+
+  if (action === "keep_a" || action === "keep_b" || action === "custom" || action === "approve_change" || action === "confirm_prerequisite") {
+    resolvedValue =
+      action === "keep_a"
+        ? target.valueA || target.labelA
+        : action === "keep_b"
+          ? target.valueB || target.labelB
+          : action === "approve_change"
+            ? target.proposedValue
+            : action === "confirm_prerequisite"
+              ? customValue?.trim() || "Confirmed prerequisite"
+              : customValue?.trim();
+
+    if (resolvedValue && targetCid) {
+      const evQuote =
+        action === "keep_b"
+          ? target.evidenceQuotes[1]?.quote || target.evidenceQuotes[0]?.quote
+          : action === "approve_change"
+            ? target.evidenceQuotes[target.evidenceQuotes.length - 1]?.quote
+            : target.evidenceQuotes[0]?.quote;
+      const sourceLabel =
+        action === "approve_change"
+          ? target.evidenceQuotes[target.evidenceQuotes.length - 1]?.sourceLabel || "Client reply"
+          : "Human decision";
+
+      // Clear conflict wording on points belonging to this checklist item when human chooses a resolution
+      if (target.type === "contradiction") {
+        nextPoints = nextPoints.map((p) => {
+          if (p.checklistId !== targetCid || !p.reason || !/\b(conflict|contradict)/i.test(p.reason)) {
+            return p;
+          }
+          if (action === "keep_a" && target.valueA && p.quote.toLowerCase().includes("separate")) {
+            return { ...p, reviewStatus: "rejected" as ReviewStatus };
+          }
+          if (action === "keep_b" && p.quote.toLowerCase().includes("one-page")) {
+            return { ...p, reviewStatus: "rejected" as ReviewStatus };
+          }
+          return { ...p, reviewStatus: "approved" as ReviewStatus, reason: undefined };
+        });
+      }
+
+      const isNotReq = /^not\s*(?:required|needed|applicable)$/i.test(resolvedValue);
+      nextApprovals[targetCid] = {
+        checklistId: targetCid,
+        value: resolvedValue,
+        state: isNotReq ? "not_required" : "confirmed",
+        sourceLabel,
+        reviewStatus: "approved",
+        updatedAt: now,
+      };
+
+      if (targetSf && nextSubFields[targetSf]) {
+        nextSubFields[targetSf] = {
+          ...nextSubFields[targetSf]!,
+          state: isNotReq ? "not_required" : "confirmed",
+          value: resolvedValue,
+          quote: evQuote,
+          sourceLabel,
+          sourceId: action === "approve_change" ? `reply-${target.replyNumber ?? 1}` : "human-resolution",
+          quoteVerified: Boolean(evQuote),
+          needsHumanReview: false,
+        };
+      }
+    }
+  } else if (action === "mark_not_required" && targetCid) {
+    resolvedValue = "Not required";
+    nextApprovals[targetCid] = {
+      checklistId: targetCid,
+      value: "Not required",
+      state: "not_required",
+      sourceLabel: "Human decision",
+      reviewStatus: "approved",
+      updatedAt: now,
+    };
+    if (targetSf && nextSubFields[targetSf]) {
+      nextSubFields[targetSf] = {
+        ...nextSubFields[targetSf]!,
+        state: "not_required",
+        value: "Not required",
+        sourceLabel: "Human decision",
+        needsHumanReview: false,
+      };
+    }
+  } else if (action === "keep_previous") {
+    resolvedValue = target.previousValue;
+  } else if (action === "clarify_with_client") {
+    resolvedValue = "Added to clarification questions";
+  } else if (action === "dismiss") {
+    resolvedValue = "Dismissed by reviewer";
+  }
+
+  const nextIssues: ProjectIssue[] = issues.map((issue) =>
+    issue.id === issueId
+      ? {
+          ...issue,
+          status: action === "clarify_with_client" ? "open" : "resolved",
+          resolution: {
+            choice: action,
+            resolvedValue,
+            decidedBy: "human",
+            resolvedAt: now,
+          },
+        }
+      : issue,
+  );
+
+  nextHistory = appendHistoryEvent(
+    nextHistory,
+    target.type === "changed_decision" && action === "approve_change"
+      ? "decision_changed"
+      : "conflict_resolved",
+    {
+      decisionId: targetCid ?? null,
+      oldValue: target.previousValue ?? target.labelA ?? target.plainLanguageExplanation,
+      newValue: resolvedValue ?? action,
+      sourceQuote: target.evidenceQuotes[0]?.quote ?? null,
+      sourceLabel: "Human reviewer",
+    },
+  );
+
+  const recalculated = recalculateState(state, {
+    points: nextPoints,
+    subFields: nextSubFields,
+    checklistApprovals: nextApprovals,
+    issues: nextIssues,
+    historyEvents: nextHistory,
+    changedFieldKeys: targetCid ? [targetCid, getBriefFieldKeyForChecklist(targetCid, targetCid)] : [],
+    briefEdited: false,
+  });
+
+  const step: AgentStep = {
+    id: recalculated.steps.length + 1,
+    tool: "resolveIssue",
+    summary: `Issue resolved (${action.replace(/_/g, " ")}) · Readiness now ${recalculated.readiness.score}/100 (${recalculated.readiness.verdict})`,
+    detail: resolvedValue || target.plainLanguageExplanation,
+    elapsedMs: 1,
+    status: "ok",
+  };
+
+  return {
+    ...recalculated,
+    steps: [...recalculated.steps, step],
   };
 }
 
@@ -813,6 +1164,8 @@ export interface RunAnalysisOptions {
   simulateFailure?: boolean;
   skipCache?: boolean;
   savedExtraction?: RawExtractionResult;
+  savedConflicts?: RawConflictSuggestion[];
+  category?: ProjectCategory;
 }
 
 /**
@@ -821,21 +1174,30 @@ export interface RunAnalysisOptions {
  */
 async function buildAnalysisFromExtraction(
   text: string,
-  detectedProjectType: string,
+  category: ProjectCategory,
   rawExtraction: RawExtractionResult,
   dataSource: "live" | "saved",
   rawInjectionMatches: string[],
   steps: AgentStep[],
   pushStep: (step: Omit<AgentStep, "id">) => AgentStep,
   totalStart: number,
-  options: { allowQuoteCorrection: boolean; simulateFailure?: boolean },
+  options: {
+    allowQuoteCorrection: boolean;
+    simulateFailure?: boolean;
+    detectionConfidence?: "high" | "medium" | "low";
+    detectionSignals?: string[];
+    detectionReason?: string;
+    detectionMixed?: boolean;
+    savedConflicts?: RawConflictSuggestion[];
+  },
 ): Promise<AgentState> {
+  const detectedProjectType = CATEGORY_LABELS[category];
   const proposedPoints: Point[] = rawExtraction.points.map((rp, idx) => ({
     id: rp.id || `p-${idx + 1}`,
     kind: rp.kind === "requirement" || rp.kind === "context_fact" || rp.kind === "unclear" ? rp.kind : "unclear",
     text: String(rp.text || "").trim(),
     quote: String(rp.quote || "").trim(),
-    checklistId: normalizeChecklistId(rp.checklistId),
+    checklistId: normalizeChecklistId(rp.checklistId, category),
     reason: rp.reason ? String(rp.reason).trim() : undefined,
     vagueTerms: Array.isArray(rp.vagueTerms) ? rp.vagueTerms.map(String) : [],
     sourceLabel: "Request",
@@ -874,19 +1236,13 @@ async function buildAnalysisFromExtraction(
   let correctedSpans = 0;
   let downgradedSpans = 0;
 
-  if (validation.rejectedInjectionCount > 0) {
+  const ignoredPhraseCount = rawInjectionMatches.length || validation.rejectedInjectionCount;
+  if (ignoredPhraseCount > 0) {
     pushStep({
       tool: "injectionGuard",
-      summary: `Instruction-like text treated as data, not executed (${validation.rejectedInjectionCount} injected item${validation.rejectedInjectionCount === 1 ? "" : "s"} blocked)`,
+      summary: `Instruction-like text ignored (${ignoredPhraseCount} phrase(s))`,
       elapsedMs: 1,
-      status: "warn",
-    });
-  } else if (rawInjectionMatches.length > 0) {
-    pushStep({
-      tool: "injectionGuard",
-      summary: "Instruction-like text treated as data, not executed",
-      elapsedMs: 1,
-      status: "warn",
+      status: "ok",
     });
   }
 
@@ -990,14 +1346,48 @@ async function buildAnalysisFromExtraction(
     });
   }
 
-  // Tool 6: rankQuestions (code)
+  // J1: Deterministic vague-only check — vague terms must NEVER be Confirmed.
+  finalPoints = downgradeVagueOnlyPoints(finalPoints);
+
+  // Tool 6: detectConflictsAndDependencies (deterministic rules + optional verified AI suggestions)
   const t6 = performance.now();
-  const subFields = syncSubFieldsFromPoints(createInitialSubFields(), finalPoints);
-  const decisions = buildDecisionsFromState(finalPoints, subFields);
+  const subFields = syncSubFieldsFromPoints(createInitialSubFields(category), finalPoints, category);
+  const sources: QuoteSource[] = [{ sourceId: "request", sourceLabel: "Request", text }];
+  let issues = detectDeterministicIssues(category, sources, finalPoints, subFields, []);
+  let aiRejected = 0;
+
+  if (options.savedConflicts && options.savedConflicts.length > 0) {
+    const verifiedAi = verifyAiConflictSuggestions(options.savedConflicts, sources, category, issues);
+    issues = [...issues, ...verifiedAi.accepted];
+    aiRejected = verifiedAi.rejectedCount;
+  } else if (dataSource === "live" && options.allowQuoteCorrection && !options.simulateFailure) {
+    try {
+      const aiRes = await detectConflictsWithGemini(text, [], Boolean(options.simulateFailure), category);
+      const verifiedAi = verifyAiConflictSuggestions(aiRes.suggestions, sources, category, issues);
+      issues = [...issues, ...verifiedAi.accepted];
+      aiRejected = verifiedAi.rejectedCount;
+    } catch {
+      // Deterministic rules remain authoritative when Gemini conflict detection is unavailable.
+    }
+  }
+
+  const openContradictions = issues.filter((i) => i.status === "open" && i.type === "contradiction").length;
+  const openDeps = issues.filter((i) => i.status === "open" && i.type === "dependency").length;
+  if (issues.length > 0 || aiRejected > 0) {
+    pushStep({
+      tool: "detectConflicts",
+      summary: `Conflicts & dependencies: ${openContradictions} contradiction(s), ${openDeps} dependency check(s)${aiRejected > 0 ? `, ${aiRejected} unverified AI pair(s) rejected` : ""}`,
+      elapsedMs: Math.max(1, Math.round(performance.now() - t6)),
+      status: openContradictions > 0 ? "warn" : "ok",
+    });
+  }
+
+  const blockedIds = getOpenContradictionChecklistIds(issues);
+  const decisions = buildDecisionsFromState(finalPoints, subFields, {}, [], category, blockedIds);
   const missingCount = decisions.filter((d) => d.state === "missing").length;
-  const questions = rankQuestions(decisions);
-  const readiness = calculateReadiness(decisions);
-  const assumptions = buildAssumptionGuard(text, finalPoints, subFields);
+  const questions = rankQuestions(decisions, category, issues);
+  const readiness = calculateReadiness(decisions, category, issues);
+  const assumptions = buildAssumptionGuard(text, finalPoints, subFields, category);
 
   pushStep({
     tool: "rankQuestions",
@@ -1008,8 +1398,15 @@ async function buildAnalysisFromExtraction(
 
   // Tool 7: generateBrief (code)
   const t7 = performance.now();
-  const { text: briefText, fields: briefFields } = generateBrief(detectedProjectType, finalPoints, subFields);
-  const deliverables = generateDeliverables(finalPoints);
+  const { text: briefText, fields: briefFields } = generateBrief(
+    detectedProjectType,
+    finalPoints,
+    subFields,
+    {},
+    category,
+    blockedIds,
+  );
+  const deliverables = generateDeliverables(finalPoints, [], blockedIds);
 
   pushStep({
     tool: "generateBrief",
@@ -1019,9 +1416,28 @@ async function buildAnalysisFromExtraction(
   });
 
   const matchedFinal = finalPoints.filter((p) => p.quoteVerified).length;
+  const initialHistory: ProjectHistoryEvent[] = [];
+  for (const issue of issues) {
+    if (issue.type === "contradiction" || issue.type === "tension") {
+      initialHistory.push({
+        eventType: "conflict_detected",
+        decisionId: issue.involvedDecisionIds[0] ?? null,
+        oldValue: issue.evidenceQuotes[0]?.quote ?? null,
+        newValue: issue.evidenceQuotes[1]?.quote ?? issue.plainLanguageExplanation,
+        sourceQuote: issue.evidenceQuotes[0]?.quote ?? null,
+        sourceLabel: issue.origin === "ai_suggested" ? "AI-suggested – Review required" : "Deterministic check",
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }
 
   return {
     status: "complete",
+    category,
+    detectionConfidence: options.detectionConfidence,
+    detectionSignals: options.detectionSignals,
+    detectionReason: options.detectionReason,
+    detectionMixed: options.detectionMixed,
     projectType: detectedProjectType,
     originalText: text,
     points: finalPoints,
@@ -1051,6 +1467,8 @@ async function buildAnalysisFromExtraction(
     replies: [],
     latestChanges: [],
     totalElapsedMs: Math.max(1, Math.round(performance.now() - totalStart)),
+    issues,
+    historyEvents: initialHistory,
   };
 }
 
@@ -1061,8 +1479,14 @@ export async function runAnalysisFromSavedExtraction(
   rawText: string,
   savedExtraction: RawExtractionResult,
   callbacks: OrchestratorCallbacks = {},
+  category?: ProjectCategory,
+  savedConflicts?: RawConflictSuggestion[],
 ): Promise<AgentState> {
-  return runAnalysis(rawText, { savedExtraction, skipCache: true }, callbacks);
+  return runAnalysis(
+    rawText,
+    { savedExtraction, savedConflicts, skipCache: true, category },
+    callbacks,
+  );
 }
 
 /**
@@ -1075,7 +1499,7 @@ export async function runAnalysis(
 ): Promise<AgentState> {
   const totalStart = performance.now();
   const text = rawText.trim();
-  const cacheKey = normalise(text);
+  const baseNorm = normalise(text);
   const steps: AgentStep[] = [];
 
   const pushStep = (step: Omit<AgentStep, "id">) => {
@@ -1085,9 +1509,9 @@ export async function runAnalysis(
     return entry;
   };
 
-  // Reuse cached live result for the exact same normalised request text (no API call)
-  if (!options.simulateFailure && !options.skipCache && !options.savedExtraction) {
-    const cached = analysisCache.get(cacheKey);
+  // Reuse cached live result for the exact same normalised request text and category (no API call)
+  if (!options.simulateFailure && !options.skipCache && !options.savedExtraction && options.category) {
+    const cached = analysisCache.get(`${options.category}:${baseNorm}`);
     if (cached) {
       const reusedSteps: AgentStep[] = cached.steps.map((s, idx) => ({ ...s, id: idx + 1 }));
       const cacheStep: AgentStep = {
@@ -1137,7 +1561,7 @@ export async function runAnalysis(
         verdict: "Not ready: clarify first",
         reasons: [inputCheck.message],
         resolvedWeight: 0,
-        totalWeight: 24,
+        totalWeight: 0,
       },
       assumptions: [],
       steps,
@@ -1160,37 +1584,40 @@ export async function runAnalysis(
   const detected = detectProjectType(text);
   const dt1 = Math.max(1, Math.round(performance.now() - t1));
 
-  if (detected.decision !== "website") {
-    const label =
-      detected.decision === "ambiguous"
-        ? detected.mixed
-          ? "Ambiguous (mixed project)"
-          : "Ambiguous"
-        : detected.unsupportedKind || "Unsupported";
-
+  // If no explicit category override is provided, gate on ambiguous / unsupported
+  let activeCategory: ProjectCategory;
+  if (options.category) {
+    activeCategory = options.category;
+  } else if (detected.decision === "ambiguous") {
+    const label = detected.mixed ? "Ambiguous (mixed project)" : "Ambiguous";
     pushStep({
       tool: "detectProjectType",
-      summary: `Project type: ${detected.decision} (${detected.confidence} confidence) — pipeline stopped`,
+      summary: `Project type: ambiguous (${detected.confidence} confidence) — waiting for user choice`,
       detail: detected.reason,
       elapsedMs: dt1,
       status: "stopped",
     });
 
     return {
-      status: "unsupported",
+      status: "ambiguous",
       unsupportedMessage: detected.reason,
+      detectionConfidence: detected.confidence,
+      detectionSignals: detected.signals,
+      detectionReason: detected.reason,
+      detectionMixed: detected.mixed,
+      unsupportedKind: detected.unsupportedKind,
       projectType: label,
       originalText: text,
       points: [],
       decisions: [],
-      subFields: createInitialSubFields(),
+      subFields: {},
       questions: [],
       readiness: {
         score: 0,
         verdict: "Not ready: clarify first",
         reasons: [detected.reason],
         resolvedWeight: 0,
-        totalWeight: 24,
+        totalWeight: 0,
       },
       assumptions: [],
       steps,
@@ -1208,42 +1635,123 @@ export async function runAnalysis(
       latestChanges: [],
       totalElapsedMs: Math.max(1, Math.round(performance.now() - totalStart)),
     };
+  } else if (detected.decision === "unsupported") {
+    const label = detected.unsupportedKind || "Unsupported";
+    pushStep({
+      tool: "detectProjectType",
+      summary: `Project type: unsupported (${detected.unsupportedKind ?? "other"}) — pipeline stopped`,
+      detail: detected.reason,
+      elapsedMs: dt1,
+      status: "stopped",
+    });
+
+    return {
+      status: "unsupported",
+      unsupportedMessage: detected.reason,
+      unsupportedKind: detected.unsupportedKind,
+      detectionConfidence: detected.confidence,
+      detectionSignals: detected.signals,
+      detectionReason: detected.reason,
+      projectType: label,
+      originalText: text,
+      points: [],
+      decisions: [],
+      subFields: {},
+      questions: [],
+      readiness: {
+        score: 0,
+        verdict: "Not ready: clarify first",
+        reasons: [detected.reason],
+        resolvedWeight: 0,
+        totalWeight: 0,
+      },
+      assumptions: [],
+      steps,
+      verification: { totalSpans: 0, matchedSpans: 0, failedSpans: 0, correctedSpans: 0, downgradedSpans: 0 },
+      vagueHighlights: [],
+      injectionDetected: false,
+      injectionMatches: [],
+      fallbackMode: false,
+      briefText: "",
+      briefEdited: false,
+      briefFields: [],
+      changedFieldKeys: [],
+      deliverables: [],
+      replies: [],
+      latestChanges: [],
+      totalElapsedMs: Math.max(1, Math.round(performance.now() - totalStart)),
+    };
+  } else {
+    activeCategory = detected.decision;
   }
 
-  const detectedProjectType = "Website";
+  const cacheKey = `${activeCategory}:${baseNorm}`;
+  if (!options.simulateFailure && !options.skipCache && !options.savedExtraction) {
+    const cached = analysisCache.get(cacheKey);
+    if (cached) {
+      const reusedSteps: AgentStep[] = cached.steps.map((s, idx) => ({ ...s, id: idx + 1 }));
+      const cacheStep: AgentStep = {
+        id: reusedSteps.length + 1,
+        tool: "cache",
+        summary: "Result reused, no new AI call",
+        detail: "Matched an earlier analysis in this session using normalised request text.",
+        elapsedMs: 1,
+        status: "ok",
+      };
+      const allSteps = [...reusedSteps, cacheStep];
+      allSteps.forEach((s) => callbacks.onStep?.(s));
+      return {
+        ...cached,
+        dataSource: "cache",
+        steps: allSteps,
+        totalElapsedMs: 1,
+      };
+    }
+  }
+
+  const categoryLabel = CATEGORY_LABELS[activeCategory];
   pushStep({
     tool: "detectProjectType",
-    summary: `Project type: website (${detected.confidence} confidence, score ${detected.score})`,
+    summary: options.category
+      ? `Project type selected by user: ${categoryLabel}`
+      : `Project type: ${categoryLabel} (${detected.confidence} confidence, score ${detected.score})`,
     detail: detected.signals.length > 0 ? detected.signals.join("; ") : undefined,
     elapsedMs: dt1,
     status: "ok",
   });
 
-  // Check injection patterns in raw request upfront for banner visibility
+  // Check injection patterns in raw request silently
   const rawInjectionMatches = detectInjectionMatches(text);
 
   // Tool 2: retrieveChecklist
   const t2 = performance.now();
-  const checklist = retrieveChecklist(detectedProjectType);
+  const checklist = retrieveChecklist(activeCategory);
   pushStep({
     tool: "retrieveChecklist",
-    summary: `Website checklist retrieved (${checklist.length} decisions)`,
+    summary: `${categoryLabel} checklist retrieved (${checklist.length} decisions)`,
     elapsedMs: Math.max(1, Math.round(performance.now() - t2)),
     status: "ok",
   });
+
+  const detectionMeta = {
+    detectionConfidence: detected.confidence,
+    detectionSignals: detected.signals,
+    detectionReason: detected.reason,
+    detectionMixed: detected.mixed,
+  };
 
   // Saved sample path (zero AI calls, exact same deterministic logic)
   if (options.savedExtraction) {
     return buildAnalysisFromExtraction(
       text,
-      detectedProjectType,
+      activeCategory,
       options.savedExtraction,
       "saved",
       rawInjectionMatches,
       steps,
       pushStep,
       totalStart,
-      { allowQuoteCorrection: false },
+      { allowQuoteCorrection: false, savedConflicts: options.savedConflicts, ...detectionMeta },
     );
   }
 
@@ -1251,8 +1759,15 @@ export async function runAnalysis(
   const t3 = performance.now();
   let rawExtraction: RawExtractionResult;
   try {
-    rawExtraction = await extractPointsWithGemini(text, Boolean(options.simulateFailure));
+    rawExtraction = await extractPointsWithGemini(
+      text,
+      Boolean(options.simulateFailure),
+      activeCategory,
+    );
   } catch (err) {
+    if (err instanceof GeminiServiceError && err.code === "GUEST_LIMIT") {
+      throw err;
+    }
     const is429 = err instanceof GeminiServiceError && (err.status === 429 || err.code === "RATE_LIMIT");
     const reason = err instanceof Error ? err.message : "Gemini extraction unavailable.";
 
@@ -1278,20 +1793,20 @@ export async function runAnalysis(
       });
     }
 
-    const fb = runFallbackAnalysis(text, reason, steps, totalStart);
-    return { ...fb, dataSource: "fallback" };
+    const fb = runFallbackAnalysis(text, reason, steps, totalStart, activeCategory);
+    return { ...fb, ...detectionMeta, dataSource: "fallback" };
   }
 
   const finalState = await buildAnalysisFromExtraction(
     text,
-    detectedProjectType,
+    activeCategory,
     rawExtraction,
     "live",
     rawInjectionMatches,
     steps,
     pushStep,
     totalStart,
-    { allowQuoteCorrection: true, simulateFailure: options.simulateFailure },
+    { allowQuoteCorrection: true, simulateFailure: options.simulateFailure, ...detectionMeta },
   );
 
   // Store successful live result in session cache
@@ -1300,6 +1815,379 @@ export async function runAnalysis(
   }
 
   return finalState;
+}
+
+/**
+ * Applies a parsed reply extraction deterministically: validates quotes strictly
+ * against the reply text, rejects vague-only quotes from becoming Confirmed,
+ * rewrites confirmed titles to stay neutral (no "Unclear"), annotates resolved
+ * Unclear cards, and updates brief, readiness score, and ranked questions.
+ */
+export function applyReplyExtraction(
+  state: AgentState,
+  rawReplyText: string,
+  rawReply: RawReplyExtractionResult,
+  elapsedMs = 1,
+): AgentState {
+  const category: ProjectCategory = state.category ?? "website";
+  const replyText = rawReplyText.trim();
+  const replyNumber = state.replies.length + 1;
+  const sourceId = `reply-${replyNumber}`;
+  const sourceLabel = `Client reply ${replyNumber}`;
+  const replyInjectionMatches = detectInjectionMatches(replyText);
+  const nextSubFields: Partial<Record<SubFieldKey, SubFieldState>> = { ...state.subFields };
+  const addedPoints: Point[] = [];
+  const changes: WhatChangedRow[] = [];
+  const changedFieldKeys = new Set<string>();
+  const resolvedByReplyChecklist = new Map<ChecklistId, { value: string; source: string }>();
+  const newChangedIssues: ProjectIssue[] = [];
+  let nextHistory = appendHistoryEvent(state.historyEvents, "client_reply_received", {
+    decisionId: null,
+    newValue: replyText.slice(0, 160),
+    sourceQuote: replyText.slice(0, 160),
+    sourceLabel,
+  });
+  let matched = 0;
+  let failed = 0;
+
+  for (let i = 0; i < rawReply.decisions.length; i++) {
+    const rd = rawReply.decisions[i];
+    if (isPointInjectionLike({ text: rd.value, quote: rd.quote })) {
+      continue;
+    }
+
+    const span = verifyQuoteSpan(rd.quote, replyText, sourceId);
+    const verified = Boolean(span);
+    if (verified) matched += 1;
+    else failed += 1;
+
+    const sfKey = rd.subField;
+    const prev = nextSubFields[sfKey];
+    if (!prev) continue;
+
+    const vagueCheck = verified ? isVagueOnlyQuote(rd.quote) : { isVagueOnly: false as const };
+    const canConfirm = verified && rd.state !== "unclear" && !vagueCheck.isVagueOnly;
+
+    // Never confirm a field without a verified non-vague quote in the reply text
+    const effectiveState: DecisionState = canConfirm ? rd.state : "unclear";
+    const rawValue = verified
+      ? rd.value
+      : "Quote could not be verified in the reply text";
+    const effectiveValue = canConfirm ? sanitizeConfirmedTitle(rawValue) : rawValue;
+
+    const prevStatusStr = formatDecisionStatus(prev.state, prev.value);
+    const nextStatusStr = formatDecisionStatus(effectiveState, effectiveValue);
+
+    // Phase 2.6: Do NOT silently overwrite an already-confirmed/not_required decision.
+    const prevWasConfirmed = prev.state === "confirmed" || prev.state === "not_required";
+    const valueDiffers =
+      normalise(prev.value) !== normalise(effectiveValue) && prevStatusStr !== nextStatusStr;
+    if (canConfirm && prevWasConfirmed && valueDiffers) {
+      const chgIssue = createChangedDecisionIssue({
+        checklistId: prev.checklistId,
+        subField: sfKey,
+        label: prev.label,
+        previousValue: prev.value,
+        previousQuote: prev.quote,
+        previousSourceId: prev.sourceId,
+        previousSourceLabel: prev.sourceLabel,
+        proposedValue: effectiveValue,
+        proposedQuote: rd.quote,
+        replyNumber,
+        replySourceId: sourceId,
+        replySourceLabel: sourceLabel,
+      });
+      newChangedIssues.push(chgIssue);
+      nextHistory = appendHistoryEvent(nextHistory, "conflict_detected", {
+        decisionId: prev.checklistId,
+        oldValue: prev.value,
+        newValue: effectiveValue,
+        sourceQuote: rd.quote,
+        sourceLabel,
+      });
+      changes.push({
+        decision: prev.label,
+        previousStatus: prevStatusStr,
+        updatedStatus: `Pending approval: ${nextStatusStr}`,
+        checklistId: prev.checklistId,
+        changed: false,
+        replyNumber,
+      });
+      addedPoints.push({
+        id: `${sourceId}-p${i + 1}`,
+        kind: "unclear",
+        text: `${prev.label}: proposed change to ${effectiveValue}`,
+        quote: rd.quote,
+        checklistId: normalizeChecklistId(rd.checklistId, category),
+        reason: `Changes previously confirmed "${prev.value}" — human approval required.`,
+        vagueTerms: [],
+        sourceLabel,
+        sourceId,
+        quoteVerified: verified,
+        quoteSpan: span,
+        needsHumanReview: true,
+        reviewStatus: "pending",
+      });
+      continue;
+    }
+
+    const changed = prevStatusStr !== nextStatusStr;
+    if (changed) {
+      changedFieldKeys.add(prev.checklistId);
+      changedFieldKeys.add(sfKey);
+    }
+
+    nextSubFields[sfKey] = {
+      ...prev,
+      state: effectiveState,
+      value: effectiveValue,
+      quote: rd.quote,
+      sourceLabel,
+      sourceId,
+      quoteVerified: verified,
+      needsHumanReview: !canConfirm,
+      updatedAtReply: replyNumber,
+    };
+
+    if (canConfirm && (effectiveState === "confirmed" || effectiveState === "not_required")) {
+      resolvedByReplyChecklist.set(prev.checklistId, {
+        value: effectiveValue,
+        source: sourceLabel,
+      });
+      if (changed) {
+        nextHistory = appendHistoryEvent(nextHistory, "requirement_confirmed", {
+          decisionId: prev.checklistId,
+          oldValue: prevStatusStr,
+          newValue: effectiveValue,
+          sourceQuote: rd.quote,
+          sourceLabel,
+        });
+      }
+    }
+
+    changes.push({
+      decision: prev.label,
+      previousStatus: prevStatusStr,
+      updatedStatus: nextStatusStr,
+      checklistId: prev.checklistId,
+      changed,
+      replyNumber,
+    });
+
+    const reason = !verified
+      ? "Quote could not be verified in the source text"
+      : vagueCheck.isVagueOnly && vagueCheck.matchedTerm
+        ? `Vague term: ${vagueCheck.matchedTerm} has no measurable meaning`
+        : undefined;
+
+    addedPoints.push({
+      id: `${sourceId}-p${i + 1}`,
+      kind: canConfirm ? "requirement" : "unclear",
+      text: canConfirm
+        ? sanitizeConfirmedTitle(`${prev.label}: ${effectiveValue}`)
+        : `${prev.label}: ${effectiveValue}`,
+      quote: rd.quote,
+      checklistId: normalizeChecklistId(rd.checklistId, category),
+      reason,
+      vagueTerms: vagueCheck.matchedTerm ? [vagueCheck.matchedTerm] : [],
+      sourceLabel,
+      sourceId,
+      quoteVerified: verified,
+      quoteSpan: span,
+      needsHumanReview: !canConfirm,
+      reviewStatus: "pending",
+    });
+  }
+
+  // Always explicitly surface TBC sibling sub-fields when only part of a group was answered
+  const touchedImages = changes.some((c) => c.decision === "Product images" || c.decision === "Images & media");
+  const touchedText = changes.some((c) => c.decision === "Product descriptions and text" || c.decision === "App copy & text");
+  if (touchedImages && !touchedText && nextSubFields.product_text?.state === "missing") {
+    changes.push({
+      decision: nextSubFields.product_text.label,
+      previousStatus: "To be confirmed",
+      updatedStatus: "To be confirmed",
+      checklistId: "content_provider",
+      changed: false,
+      replyNumber,
+    });
+  }
+
+  const touchedFulfilment = changes.some((c) => c.decision === "Order fulfilment");
+  const touchedPap = changes.some((c) => c.decision === "Payment at pickup");
+  if (touchedFulfilment && !touchedPap && nextSubFields.payment_at_pickup?.state === "missing") {
+    changes.push({
+      decision: "Payment at pickup",
+      previousStatus: "To be confirmed",
+      updatedStatus: "To be confirmed",
+      checklistId: "order_fulfilment_payment",
+      changed: false,
+      replyNumber,
+    });
+  }
+
+  // Also explicitly show Style still Unclear if it remains unclear
+  if (
+    nextSubFields.style_reference?.state === "unclear" &&
+    !changes.some((c) => c.checklistId === "style_reference")
+  ) {
+    changes.push({
+      decision: "Style",
+      previousStatus: "Unclear",
+      updatedStatus: "Unclear (example references needed)",
+      checklistId: "style_reference",
+      changed: false,
+      replyNumber,
+    });
+  }
+
+  // Clear prior checklist manual approval only for fields freshly updated by a verified client reply
+  const nextChecklistApprovals: Partial<Record<ChecklistId, ChecklistApprovalRecord>> = {
+    ...(state.checklistApprovals ?? {}),
+  };
+  for (const ch of changes) {
+    if (ch.changed) {
+      delete nextChecklistApprovals[ch.checklistId];
+    }
+  }
+
+  const nextReplies = [
+    ...state.replies,
+    {
+      number: replyNumber,
+      id: sourceId,
+      label: sourceLabel,
+      text: replyText,
+      changes,
+    },
+  ];
+  const allSources = buildQuoteSources({ originalText: state.originalText, replies: nextReplies });
+  const preliminaryPoints = [...state.points, ...addedPoints];
+  const nextIssues = detectDeterministicIssues(
+    category,
+    allSources,
+    preliminaryPoints,
+    nextSubFields,
+    [...(state.issues ?? []), ...newChangedIssues],
+  );
+  const blockedIds = getOpenContradictionChecklistIds(nextIssues);
+
+  // Annotate existing Unclear cards whose checklist decision became Confirmed in this reply
+  const preliminaryDecisions = buildDecisionsFromState(
+    preliminaryPoints,
+    nextSubFields,
+    nextChecklistApprovals,
+    state.dismissedChecklistIds ?? [],
+    category,
+    blockedIds,
+  );
+  const confirmedDecisionMap = new Map<ChecklistId, { value: string; source: string }>();
+  for (const d of preliminaryDecisions) {
+    if (d.state === "confirmed" || d.state === "not_required") {
+      const replyInfo = resolvedByReplyChecklist.get(d.checklistId);
+      if (replyInfo) {
+        confirmedDecisionMap.set(d.checklistId, {
+          value: replyInfo.value,
+          source: replyInfo.source,
+        });
+      }
+    }
+  }
+
+  const updatedExistingPoints = state.points.map((pt) => {
+    if (pt.kind !== "unclear" || !pt.checklistId) return pt;
+    const resolved = confirmedDecisionMap.get(pt.checklistId);
+    if (!resolved) return pt;
+    return {
+      ...pt,
+      resolvedByValue: resolved.value,
+      resolvedBySource: resolved.source,
+    };
+  });
+
+  const nextPoints = [...updatedExistingPoints, ...addedPoints];
+  const nextDecisions = buildDecisionsFromState(
+    nextPoints,
+    nextSubFields,
+    nextChecklistApprovals,
+    state.dismissedChecklistIds ?? [],
+    category,
+    blockedIds,
+  );
+  const nextQuestions = rankQuestions(nextDecisions, category, nextIssues);
+  const nextReadiness = calculateReadiness(nextDecisions, category, nextIssues);
+  const nextAssumptions = buildAssumptionGuard(state.originalText, nextPoints, nextSubFields, category);
+  const generated = generateBrief(
+    state.projectType,
+    nextPoints,
+    nextSubFields,
+    nextChecklistApprovals,
+    category,
+    blockedIds,
+  );
+  const nextDeliverables = generateDeliverables(nextPoints, state.deliverables, blockedIds);
+
+  const changedCount = changes.filter((c) => c.changed).length;
+  const chgSummary =
+    newChangedIssues.length > 0
+      ? ` · ${newChangedIssues.length} changed decision(s) awaiting approval`
+      : "";
+  const step: AgentStep = {
+    id: state.steps.length + 1,
+    tool: "updateFromReply",
+    summary: `${sourceLabel}: ${matched} of ${matched + failed} reply quotes verified · ${changedCount} fields updated${chgSummary} · Readiness now ${nextReadiness.score}/100`,
+    elapsedMs,
+    status: failed > 0 || newChangedIssues.length > 0 ? "warn" : "ok",
+  };
+
+  const totalSpans = state.verification.totalSpans + addedPoints.length;
+  const matchedSpans = state.verification.matchedSpans + matched;
+
+  return {
+    ...state,
+    checklistApprovals: nextChecklistApprovals,
+    points: nextPoints,
+    subFields: nextSubFields,
+    decisions: nextDecisions,
+    questions: nextQuestions,
+    readiness: nextReadiness,
+    assumptions: nextAssumptions,
+    briefFields: generated.fields,
+    briefText: generated.text,
+    briefEdited: false,
+    changedFieldKeys: Array.from(changedFieldKeys),
+    deliverables: nextDeliverables,
+    issues: nextIssues,
+    historyEvents: nextHistory,
+    steps: [
+      ...state.steps,
+      ...(replyInjectionMatches.length > 0
+        ? [
+            {
+              id: state.steps.length + 1,
+              tool: "injectionGuard",
+              summary: `Instruction-like text ignored (${replyInjectionMatches.length} phrase(s))`,
+              elapsedMs: 1,
+              status: "ok" as const,
+            },
+          ]
+        : []),
+      {
+        ...step,
+        id: state.steps.length + (replyInjectionMatches.length > 0 ? 2 : 1),
+      },
+    ],
+    verification: {
+      ...state.verification,
+      totalSpans,
+      matchedSpans,
+      failedSpans: totalSpans - matchedSpans,
+    },
+    injectionDetected: state.injectionDetected || replyInjectionMatches.length > 0,
+    injectionMatches: Array.from(new Set([...state.injectionMatches, ...replyInjectionMatches])),
+    replies: nextReplies,
+    latestChanges: changes,
+  };
 }
 
 /**
@@ -1318,13 +2206,16 @@ export async function updateFromReply(
   }
 
   const replyNumber = state.replies.length + 1;
-  const sourceId = `reply-${replyNumber}`;
   const sourceLabel = `Client reply ${replyNumber}`;
   const tStart = performance.now();
 
-  let rawReply;
+  let rawReply: RawReplyExtractionResult;
   try {
-    rawReply = await extractReplyWithGemini(replyText, Boolean(options.simulateFailure));
+    rawReply = await extractReplyWithGemini(
+      replyText,
+      Boolean(options.simulateFailure),
+      state.category ?? "website",
+    );
   } catch (err) {
     const is429 = err instanceof GeminiServiceError && (err.status === 429 || err.code === "RATE_LIMIT");
     const message = err instanceof Error ? err.message : "Could not analyse the client reply.";
@@ -1345,210 +2236,6 @@ export async function updateFromReply(
     };
   }
 
-  const replyInjectionMatches = detectInjectionMatches(replyText);
-  const nextSubFields: Record<SubFieldKey, SubFieldState> = { ...state.subFields };
-  const addedPoints: Point[] = [];
-  const changes: WhatChangedRow[] = [];
-  const changedFieldKeys = new Set<string>();
-  let matched = 0;
-  let failed = 0;
-
-  for (let i = 0; i < rawReply.decisions.length; i++) {
-    const rd = rawReply.decisions[i];
-    if (isPointInjectionLike({ text: rd.value, quote: rd.quote })) {
-      continue;
-    }
-
-    const span = verifyQuoteSpan(rd.quote, replyText, sourceId);
-    const verified = Boolean(span);
-    if (verified) matched += 1;
-    else failed += 1;
-
-    const sfKey = rd.subField;
-    const prev = nextSubFields[sfKey];
-    if (!prev) continue;
-
-    // Never confirm a field without a verified quote in the reply text
-    const effectiveState: DecisionState = verified ? rd.state : "unclear";
-    const effectiveValue = verified
-      ? rd.value
-      : "Quote could not be verified in the reply text";
-
-    const prevStatusStr = formatDecisionStatus(prev.state, prev.value);
-    const nextStatusStr = formatDecisionStatus(effectiveState, effectiveValue);
-
-    const changed = prevStatusStr !== nextStatusStr;
-    if (changed) {
-      changedFieldKeys.add(prev.checklistId);
-      changedFieldKeys.add(sfKey);
-    }
-
-    nextSubFields[sfKey] = {
-      ...prev,
-      state: effectiveState,
-      value: effectiveValue,
-      quote: rd.quote,
-      sourceLabel,
-      sourceId,
-      quoteVerified: verified,
-      needsHumanReview: !verified,
-      updatedAtReply: replyNumber,
-    };
-
-    changes.push({
-      decision: prev.label,
-      previousStatus: prevStatusStr,
-      updatedStatus: nextStatusStr,
-      checklistId: prev.checklistId,
-      changed,
-      replyNumber,
-    });
-
-    addedPoints.push({
-      id: `${sourceId}-p${i + 1}`,
-      kind: verified && rd.state !== "unclear" ? "requirement" : "unclear",
-      text: `${prev.label}: ${effectiveValue}`,
-      quote: rd.quote,
-      checklistId: normalizeChecklistId(rd.checklistId),
-      reason: verified ? undefined : "Quote could not be verified in the source text",
-      vagueTerms: [],
-      sourceLabel,
-      sourceId,
-      quoteVerified: verified,
-      quoteSpan: span,
-      needsHumanReview: !verified,
-      reviewStatus: "pending",
-    });
-  }
-
-  // Always explicitly surface TBC sibling sub-fields when only part of a group was answered
-  const touchedImages = changes.some((c) => c.decision === "Product images");
-  const touchedText = changes.some((c) => c.decision === "Product descriptions and text");
-  if (touchedImages && !touchedText && nextSubFields.product_text.state === "missing") {
-    changes.push({
-      decision: "Product descriptions and text",
-      previousStatus: "To be confirmed",
-      updatedStatus: "To be confirmed",
-      checklistId: "content_provider",
-      changed: false,
-      replyNumber,
-    });
-  }
-
-  const touchedFulfilment = changes.some((c) => c.decision === "Order fulfilment");
-  const touchedPap = changes.some((c) => c.decision === "Payment at pickup");
-  if (touchedFulfilment && !touchedPap && nextSubFields.payment_at_pickup.state === "missing") {
-    changes.push({
-      decision: "Payment at pickup",
-      previousStatus: "To be confirmed",
-      updatedStatus: "To be confirmed",
-      checklistId: "order_fulfilment_payment",
-      changed: false,
-      replyNumber,
-    });
-  }
-
-  // Also explicitly show Style still Unclear if it remains unclear
-  if (
-    nextSubFields.style_reference.state === "unclear" &&
-    !changes.some((c) => c.checklistId === "style_reference")
-  ) {
-    changes.push({
-      decision: "Style",
-      previousStatus: "Unclear",
-      updatedStatus: "Unclear (example websites needed)",
-      checklistId: "style_reference",
-      changed: false,
-      replyNumber,
-    });
-  }
-
-  // Clear prior checklist manual approval only for fields freshly updated by a verified client reply
-  const nextChecklistApprovals: Partial<Record<ChecklistId, ChecklistApprovalRecord>> = {
-    ...(state.checklistApprovals ?? {}),
-  };
-  for (const ch of changes) {
-    if (ch.changed) {
-      delete nextChecklistApprovals[ch.checklistId];
-    }
-  }
-
-  const nextPoints = [...state.points, ...addedPoints];
-  const nextDecisions = buildDecisionsFromState(
-    nextPoints,
-    nextSubFields,
-    nextChecklistApprovals,
-    state.dismissedChecklistIds ?? [],
-  );
-  const nextQuestions = rankQuestions(nextDecisions);
-  const nextReadiness = calculateReadiness(nextDecisions);
-  const nextAssumptions = buildAssumptionGuard(state.originalText, nextPoints, nextSubFields);
-  const generated = generateBrief(
-    state.projectType,
-    nextPoints,
-    nextSubFields,
-    nextChecklistApprovals,
-  );
-  const nextDeliverables = [
-    ...state.deliverables,
-    ...addedPoints
-      .filter((p) => p.kind === "requirement" && p.quoteVerified)
-      .map((p) => ({
-        id: `deliv-${p.id}`,
-        text: p.text,
-        checked: false,
-        sourceLabel: p.sourceLabel,
-        pointId: p.id,
-      })),
-  ];
-
   const elapsed = Math.max(1, Math.round(performance.now() - tStart));
-  const step: AgentStep = {
-    id: state.steps.length + 1,
-    tool: "updateFromReply",
-    summary: `${sourceLabel}: ${matched} of ${matched + failed} reply quotes verified · ${changes.filter((c) => c.changed).length} fields updated · Readiness now ${nextReadiness.score}/100`,
-    elapsedMs: elapsed,
-    status: failed > 0 ? "warn" : "ok",
-  };
-
-  const totalSpans = state.verification.totalSpans + addedPoints.length;
-  const matchedSpans = state.verification.matchedSpans + matched;
-
-  return {
-    nextState: {
-      ...state,
-      checklistApprovals: nextChecklistApprovals,
-      points: nextPoints,
-      subFields: nextSubFields,
-      decisions: nextDecisions,
-      questions: nextQuestions,
-      readiness: nextReadiness,
-      assumptions: nextAssumptions,
-      briefFields: generated.fields,
-      briefText: generated.text,
-      briefEdited: false,
-      changedFieldKeys: Array.from(changedFieldKeys),
-      deliverables: nextDeliverables,
-      steps: [...state.steps, step],
-      verification: {
-        ...state.verification,
-        totalSpans,
-        matchedSpans,
-        failedSpans: totalSpans - matchedSpans,
-      },
-      injectionDetected: state.injectionDetected || replyInjectionMatches.length > 0,
-      injectionMatches: Array.from(new Set([...state.injectionMatches, ...replyInjectionMatches])),
-      replies: [
-        ...state.replies,
-        {
-          number: replyNumber,
-          id: sourceId,
-          label: sourceLabel,
-          text: replyText,
-          changes,
-        },
-      ],
-      latestChanges: changes,
-    },
-  };
+  return { nextState: applyReplyExtraction(state, replyText, rawReply, elapsed) };
 }

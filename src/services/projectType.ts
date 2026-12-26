@@ -1,9 +1,15 @@
-// BriefReady project-type detection (website projects only).
+// BriefReady multi-domain project-type detection.
 // Deterministic rules + contextual intent scoring; zero AI calls, zero API quota.
-// checkInput() runs first; detectProjectType() returns 'website' | 'ambiguous' | 'unsupported'.
+// checkInput() runs first; detectProjectType() returns:
+//   'website' | 'mobile_app' | 'ecommerce' | 'ambiguous' | 'unsupported'
 // Detection output is NEVER passed to the extraction prompt and NEVER alters the original text used for quote validation.
 
-export type ProjectTypeDecision = "website" | "ambiguous" | "unsupported";
+export type ProjectTypeDecision =
+  | "website"
+  | "mobile_app"
+  | "ecommerce"
+  | "ambiguous"
+  | "unsupported";
 
 export interface ProjectTypeResult {
   decision: ProjectTypeDecision;
@@ -62,19 +68,36 @@ function fixTypos(text: string): string {
   );
 }
 
-// Remove negated phrases: "I don't need a website", "not an Android app", "instead of a mobile app".
+// Remove negated phrases across ALL supported categories and unsupported kinds:
+// e.g. "I don't need a website", "not an Android app", "Not an e-commerce store, just a showcase website."
 const NEGATOR =
   /\b(?:not|no\s+need\s+for|no|never|don't|do not|doesn't|does not|won't|will not|without|instead of|rather than|isn't|aren't)\b(?!\s+only)/g;
+
+const CLAUSE_BREAK =
+  /[.!?,;]|\b(?:because|but|actually|however|whereas|while|instead(?!\s+of)|rather(?!\s+than))\b/;
+
+function hasExplicitCategoryOrUnsupported(s: string): boolean {
+  return (
+    WEBSITE_SIGNALS.some((sig) => sig.explicit && sig.re.test(s)) ||
+    MOBILE_APP_SIGNALS.some((sig) => sig.explicit && sig.re.test(s)) ||
+    ECOMMERCE_SIGNALS.some((sig) => sig.explicit && sig.re.test(s)) ||
+    UNSUPPORTED.some((u) => u.re.test(s))
+  );
+}
 
 function stripNegated(text: string): string {
   let out = text;
   for (const m of [...text.matchAll(NEGATOR)]) {
     const start = m.index! + m[0].length;
-    const rest = text.slice(start).split(/[.!?,;]/)[0].slice(0, 36);
-    const hit =
-      WEBSITE_SIGNALS.some((s) => s.explicit && s.re.test(rest)) ||
-      UNSUPPORTED.some((u) => u.re.test(rest));
-    if (hit) {
+    const rawRest = text.slice(start).split(CLAUSE_BREAK)[0].slice(0, 42);
+    let rest = rawRest;
+    // Stop before a contrastive "just"/"only" when a negated category already appeared before it
+    // (e.g. "No need for a mobile app just a website"), while leaving "not just a website" intact.
+    const pivot = rawRest.search(/\s+(?:just|only)\b/);
+    if (pivot > 0 && hasExplicitCategoryOrUnsupported(rawRest.slice(0, pivot))) {
+      rest = rawRest.slice(0, pivot);
+    }
+    if (hasExplicitCategoryOrUnsupported(rest)) {
       out = out.replace(text.slice(m.index!, start + rest.length), " ");
     }
   }
@@ -96,7 +119,7 @@ const NATIVE_WEBSITE = [
 ];
 
 // Explicit non-web tasks/deliverables that should suppress indirect contextual website inference
-// (unless an explicit website signal is also present).
+// (unless an explicit category signal is also present).
 const NON_WEB_TASK_CONTEXT =
   /\b(?:excel|spreadsheets?|csv|google\s+sheets?|macro|powerpoint|slides?|presentation\s+deck|thesis|dissertation|essay|word\s+doc(?:ument)?|pdf\s+report|python\s+script|bash\s+script|scrap(?:e|es|ing|er)|write\s+(?:a|an|me|some)\s+blog\s+posts?|summarise\s+this|summarize\s+this|translate\s+this|proofread|page\s+numbers?|likes?\s+and\s+followers?|followers?\s+and\s+likes?|(?:instagram|facebook|linkedin|youtube|tiktok)\s+(?:followers?|likes?|engagement|ads?|growth|reels?)|social\s+media\s+(?:posts?|ads?|management|marketing|engagement|promotion|followers?|growth)|digital\s+marketing|paid\s+ads?|google\s+ads?|facebook\s+ads?|brand\s+awareness|install(?:ed)?\s+(?:directly\s+)?on\s+(?:office\s+)?pcs?|barcode\s+print(?:er|ing))\b|\btake\s+orders\s+(?:by|over|via|on)\s+(?:the\s+)?(?:phone|call|calls|whatsapp|email|person|hand|paper)\b/;
 
@@ -123,7 +146,7 @@ export function checkInput(raw: string): InputCheck {
       ok: false,
       kind: "too_short",
       message:
-        "That is very short. Add a little more detail (what the business is and what the site should do), then analyse.",
+        "That is very short. Add a little more detail (what the business is and what you want to build), then analyse.",
     };
   }
   return { ok: true };
@@ -140,6 +163,84 @@ function prepare(raw: string): string {
   return t.replace(/\s+/g, " ").trim();
 }
 
+const MOBILE_APP_SIGNALS: Signal[] = [
+  {
+    id: "mobile_explicit",
+    label: "mentions a mobile, Android or iOS app",
+    weight: 3,
+    explicit: true,
+    re: /\b(?:mobile|android|ios|iphone|ipad|smartphone|cross-platform)\s+(?:app|apps|application|applications)\b|\b(?:app|application)\s+for\s+(?:android|ios|iphone|ipad|mobile|smartphones?)\b/,
+  },
+  {
+    id: "app_stores",
+    label: "mentions Google Play or App Store",
+    weight: 3,
+    explicit: true,
+    re: /\b(?:play\s?store|app\s?store|google\s+play|apple\s+developer)\b|\bpublish\s+(?:to|on)\s+(?:the\s+)?(?:google\s+)?(?:play|app)\s?store\b/,
+  },
+  {
+    id: "mobile_frameworks",
+    label: "mentions mobile app framework (Flutter, React Native, SwiftUI, Kotlin)",
+    weight: 3,
+    explicit: true,
+    re: /\b(?:flutter|react\s+native|swiftui|kotlin|jetpack\s+compose|expo)\b/,
+  },
+  {
+    id: "mobile_features",
+    label: "mentions mobile-native features (push notifications, offline mode)",
+    weight: 2,
+    explicit: false,
+    re: /\b(?:push\s+notifications?|offline\s+mode|in-?app\s+purchases?|face\s?id|biometric\s+login|gps\s+tracking)\b/,
+  },
+];
+
+// E-commerce signals deliberately exclude bare "place orders online" / "view our products"
+// so showcase/ordering website requests like the Bakery sample stay classified as "website".
+const ECOMMERCE_SIGNALS: Signal[] = [
+  {
+    id: "ecom_explicit",
+    label: "mentions e-commerce",
+    weight: 3,
+    explicit: true,
+    re: /\be-?\s?commerce\b/,
+  },
+  {
+    id: "ecom_store",
+    label: "mentions an online store or shop to sell products",
+    weight: 3,
+    explicit: true,
+    re: /\bonline\s+(?:store|shop|marketplace|boutique)\b|\b(?:store|shop)\s+to\s+sell\b/,
+  },
+  {
+    id: "ecom_platform",
+    label: "mentions an e-commerce platform (Shopify, WooCommerce, Magento...)",
+    weight: 3,
+    explicit: true,
+    re: /\b(?:shopify|woocommerce|magento|bigcommerce|prestashop|opencart)\b/,
+  },
+  {
+    id: "ecom_cart_checkout",
+    label: "mentions shopping cart or checkout flow",
+    weight: 3,
+    explicit: true,
+    re: /\b(?:shopping\s+cart|add\s+to\s+cart|cart\s+and\s+checkout|online\s+checkout|checkout\s+page)\b/,
+  },
+  {
+    id: "ecom_gateway",
+    label: "mentions payment gateway integration (Razorpay, Stripe, PayPal...)",
+    weight: 2,
+    explicit: false,
+    re: /\b(?:payment\s+gateway|razorpay|stripe|paypal|cash\s+on\s+delivery|upi\s+checkout)\b/,
+  },
+  {
+    id: "ecom_ops",
+    label: "mentions store operations (inventory, shipping, returns, order tracking)",
+    weight: 2,
+    explicit: false,
+    re: /\b(?:inventory\s+(?:management|tracking|sync)|stock\s+tracking|low[- ]stock\s+alerts?|order\s+tracking|shipping\s+zones?|courier\s+integration|returns?\s+and\s+refunds?|product\s+variants?|sku\s+management)\b/,
+  },
+];
+
 const WEBSITE_SIGNALS: Signal[] = [
   { id: "website", label: "mentions a website", weight: 3, explicit: true, re: /\bweb\s?-?sites?\b/ },
   { id: "webpage", label: "mentions web pages", weight: 3, explicit: true, re: /\bweb\s?-?pages?\b/ },
@@ -147,7 +248,7 @@ const WEBSITE_SIGNALS: Signal[] = [
   { id: "homepage", label: "mentions a home page", weight: 3, explicit: true, re: /\bhome\s?-?pages?\b/ },
   { id: "presence", label: "asks for a web or online presence", weight: 3, explicit: true, re: /\b(?:web|online|digital) presence\b/ },
   { id: "domain", label: "mentions a domain name or web hosting", weight: 3, explicit: true, re: /\b(?:domain name|web hosting|website hosting)\b/ },
-  { id: "builder", label: "mentions a website platform (WordPress, Shopify, Wix...)", weight: 3, explicit: true, re: /\b(?:wordpress|shopify|wix|squarespace|webflow|woocommerce)\b/ },
+  { id: "builder", label: "mentions a website platform (WordPress, Wix, Squarespace...)", weight: 3, explicit: true, re: /\b(?:wordpress|wix|squarespace|webflow)\b/ },
   { id: "site", label: "mentions a site", weight: 2, explicit: true, re: /\b(?:a|an|our|my|the|new|business|company|shop|store)\s+sites?\b(?!\s+(?:visit|survey|plan|manager|engineer|inspection|supervisor))/ },
   { id: "webapp", label: "mentions a web app", weight: 2, explicit: true, re: /\bweb\s?-?(?:app|application)s?\b/ },
   {
@@ -173,10 +274,10 @@ const WEBSITE_SIGNALS: Signal[] = [
   },
   {
     id: "ordering",
-    label: "online ordering or an online shop",
+    label: "online ordering",
     weight: 2,
     explicit: false,
-    re: /\b(?:orders?|ordering|buy|purchase|shop|shopping|sell)\b[^.!?]{0,20}\bonline\b|\bonline\s+(?:orders?|ordering|store|shop|shopping|menu|catalog(?:ue)?)\b/,
+    re: /\b(?:orders?|ordering|buy|purchase)\b[^.!?]{0,20}\bonline\b|\bonline\s+(?:orders?|ordering|menu|catalog(?:ue)?)\b/,
   },
   {
     id: "pages",
@@ -187,7 +288,6 @@ const WEBSITE_SIGNALS: Signal[] = [
   },
   { id: "contactform", label: "a contact form", weight: 2, explicit: false, re: /\bcontact\s+forms?\b/ },
   { id: "seo", label: "search engine visibility (SEO)", weight: 2, explicit: false, re: /\bseo\b|\bsearch engines?\b/ },
-  { id: "ecom", label: "mentions e-commerce", weight: 3, explicit: true, re: /\be-?\s?commerce\b/ },
   {
     id: "purposepage",
     label: "a site or page for a business, event or purpose",
@@ -269,8 +369,7 @@ const WEBSITE_SIGNALS: Signal[] = [
   },
 ];
 
-// ---- Contextual intent analyzer (indirect natural-language website descriptions) ----
-// Composes semantic intent dimensions rather than relying on exact website keywords.
+// ---- Contextual intent analyzer (indirect natural-language descriptions) ----
 interface IntentDimensionResult {
   audience: boolean;
   business: boolean;
@@ -297,12 +396,13 @@ const INTENT_VISITOR_ACTION =
 const INTENT_DELIVERY_CUE =
   /\b(?:shareable link|one link|single link|link in bio|send (?:them|people|clients?|customers?) a link|in one place|all of it in one place|without calling|instead of calling|stop answering the same|public (?:place|hub|link)|somewhere (?:people|clients?|customers?|couples?|visitors?|parents?|members?|patients?|students?) can|a place where|a hub where|when (?:people|customers?|clients?) search|discover our|qr(?: code)?|no download|browser|submit a form|fill (?:out )?a form|online hub|digital storefront|digital showcase)\b/;
 
-// Composable business-to-digital presence shift (action + business + public digital frame)
+// Broad "go digital" phrases like "take my business to the next level digitally" now return
+// ambiguous in multi-domain mode so the user picks Website vs Mobile App vs E-commerce.
 const DIGITAL_TRANSITION_ACTION =
-  /\b(?:take|bring|move|shift|transition|transform|establish|build|give|create|expand|grow|level up|moderni[sz]e|upgrade|position|launch|put|make|help|turn)\b/;
+  /\b(?:bring|move|shift|transition|transform|establish|build|give|create|expand|grow|moderni[sz]e|upgrade|position|launch|put|make|help|turn)\b/;
 
 const DIGITAL_PRESENCE_FRAME =
-  /\b(?:next level digitally|into the digital (?:world|space|age|era)|into the online (?:world|space)|(?:digital|online) (?:world|space|presence|identity|footprint|storefront|front)|presence on the internet|accessible(?: to [^.!?]{0,25})? (?:online|digitally)|discoverable (?:online|digitally)|reach more (?:customers?|clients?|people|audience) (?:online|digitally)|connect with (?:my|our|the) [^.!?]{0,25} (?:online|digitally)|go(?:ing)? digital)\b/;
+  /\b(?:into the digital (?:world|space|age|era)|into the online (?:world|space)|(?:digital|online) (?:presence|identity|footprint|storefront|front)|presence on the internet|accessible(?: to [^.!?]{0,25})? (?:online|digitally)|discoverable (?:online|digitally)|reach more (?:customers?|clients?|people|audience) (?:online|digitally)|connect with (?:my|our|the) [^.!?]{0,25} (?:online|digitally))\b/;
 
 const GENERIC_NON_WEB_SYSTEM =
   /^\s*(?:need|want|build|create|make|looking for)\s+(?:a|an)\s+(?:\w+\s+){0,3}(?:system|platform|software|tool|solution|app|application)\b/;
@@ -316,8 +416,6 @@ function analyzeContextualIntent(text: string): IntentDimensionResult {
   const digitalTransition =
     business && DIGITAL_TRANSITION_ACTION.test(text) && DIGITAL_PRESENCE_FRAME.test(text);
 
-  // Bare generic requests like "Need a hotel booking system" or "Build an online learning platform"
-  // must stay ambiguous unless paired with showcase + concrete visitor actions or a web delivery cue.
   const genericSystemOnly =
     GENERIC_NON_WEB_SYSTEM.test(text) && !deliveryCue && !(showcase && visitorAction);
 
@@ -348,11 +446,8 @@ function analyzeContextualIntent(text: string): IntentDimensionResult {
   };
 }
 
+// Note: "mobile app" is now a first-class supported category and removed from UNSUPPORTED.
 const UNSUPPORTED: { kind: string; re: RegExp }[] = [
-  {
-    kind: "mobile app",
-    re: /\b(?:mobile|android|ios|iphone|ipad|smartphone|cross-platform) (?:app|apps|application|applications)\b|\b(?:app|application) for (?:android|ios|iphone)\b|\b(?:play ?store|app ?store)\b|\b(?:flutter|react native|swiftui|kotlin)\b|\bpublish (?:to|on) (?:the )?(?:google )?(?:play|app) ?store\b/,
-  },
   {
     kind: "desktop software",
     re: /\b(?:desktop|windows|macos|mac|linux) (?:app|application|software|program)\b|\binstall(?:ed)? (?:directly )?on (?:office |company )?(?:pcs?|computers?|laptops?|desktops?)\b|\bruns? (?:only )?on (?:windows|macos|linux)\b/,
@@ -392,10 +487,10 @@ const GENERIC_WORDS =
 
 export function detectProjectType(rawText: string): ProjectTypeResult {
   const text = prepare(rawText);
-  const matched = WEBSITE_SIGNALS.filter((s) => s.re.test(text));
 
+  const webMatched = WEBSITE_SIGNALS.filter((s) => s.re.test(text));
   if (NATIVE_WEBSITE.some((k) => text.includes(k))) {
-    matched.push({
+    webMatched.push({
       id: "native",
       label: "mentions a website (non-English word)",
       weight: 3,
@@ -403,11 +498,25 @@ export function detectProjectType(rawText: string): ProjectTypeResult {
       re: /$^/,
     });
   }
+  const mobileMatched = MOBILE_APP_SIGNALS.filter((s) => s.re.test(text));
+  const ecomMatched = ECOMMERCE_SIGNALS.filter((s) => s.re.test(text));
 
-  let score = matched.reduce((sum, s) => sum + s.weight, 0);
-  let maxWeight = matched.reduce((m, s) => Math.max(m, s.weight), 0);
-  const hasExplicit = matched.some((s) => s.explicit);
-  const signals = matched.map((s) => s.label);
+  let webScore = webMatched.reduce((sum, s) => sum + s.weight, 0);
+  let webMaxWeight = webMatched.reduce((m, s) => Math.max(m, s.weight), 0);
+  const webExplicit = webMatched.some((s) => s.explicit);
+
+  const mobileScore = mobileMatched.reduce((sum, s) => sum + s.weight, 0);
+  const mobileMaxWeight = mobileMatched.reduce((m, s) => Math.max(m, s.weight), 0);
+  const mobileExplicit = mobileMatched.some((s) => s.explicit);
+
+  const ecomScore = ecomMatched.reduce((sum, s) => sum + s.weight, 0);
+  const ecomMaxWeight = ecomMatched.reduce((m, s) => Math.max(m, s.weight), 0);
+  const ecomExplicit = ecomMatched.some((s) => s.explicit);
+
+  const webSignals = webMatched.map((s) => s.label);
+  const mobileSignals = mobileMatched.map((s) => s.label);
+  const ecomSignals = ecomMatched.map((s) => s.label);
+  const allSignals = Array.from(new Set([...mobileSignals, ...ecomSignals, ...webSignals]));
 
   const unsupported = UNSUPPORTED.find((u) => u.re.test(text));
   const learning =
@@ -417,39 +526,87 @@ export function detectProjectType(rawText: string): ProjectTypeResult {
   const hasNonWebTask = NON_WEB_TASK_CONTEXT.test(text);
 
   if (unsupported) {
-    if (hasExplicit) {
+    if (webExplicit || mobileExplicit || ecomExplicit) {
       return {
         decision: "ambiguous",
         confidence: "low",
-        score,
-        signals,
+        score: Math.max(webScore, mobileScore, ecomScore),
+        signals: allSignals,
         unsupportedKind: unsupported.kind,
         mixed: true,
-        reason: `This request mentions both a website and a ${unsupported.kind}. BriefReady analyses website requirements only.`,
+        reason: `This request mentions both a supported project and a ${unsupported.kind}. Choose which category you want to analyse first.`,
       };
     }
     return {
       decision: "unsupported",
       confidence: "high",
-      score,
-      signals,
+      score: Math.max(webScore, mobileScore, ecomScore),
+      signals: allSignals,
       unsupportedKind: unsupported.kind,
-      reason: `This looks like a ${unsupported.kind} project. BriefReady currently analyses website requests only.`,
+      reason: `This looks like a ${unsupported.kind} project. BriefReady currently supports Website, Mobile App, and E-commerce briefs.`,
     };
   }
 
-  if (learning && (score >= 2 || hasExplicit)) {
+  if (learning && (webScore >= 2 || mobileScore >= 2 || ecomScore >= 2 || webExplicit || mobileExplicit || ecomExplicit)) {
     return {
       decision: "ambiguous",
       confidence: "low",
-      score,
-      signals,
+      score: Math.max(webScore, mobileScore, ecomScore),
+      signals: allSignals,
       reason:
-        "This sounds like a question about learning to build something rather than a client request. Is this a website project you want analysed?",
+        "This sounds like a question about learning to build something rather than a client request. Which project type would you like to analyse?",
     };
   }
 
-  // Contextual intent layer (only runs when not explicitly a non-web task like Excel/script/summary)
+  // Mixed supported category checks:
+  // Mobile App + Website (e.g. "website and mobile app", "web app and Android app")
+  if (mobileExplicit && webExplicit) {
+    return {
+      decision: "ambiguous",
+      confidence: "low",
+      score: Math.max(webScore, mobileScore),
+      signals: allSignals,
+      mixed: true,
+      reason:
+        "This request mentions both a website and a mobile app. Choose which project category you want to analyse.",
+    };
+  }
+  // Mobile App + E-commerce (e.g. "Android app and an online store")
+  if (mobileExplicit && ecomExplicit) {
+    return {
+      decision: "ambiguous",
+      confidence: "low",
+      score: Math.max(mobileScore, ecomScore),
+      signals: allSignals,
+      mixed: true,
+      reason:
+        "This request mentions both a mobile app and an e-commerce store. Choose which project category you want to analyse.",
+    };
+  }
+
+  // Strong explicit Mobile App
+  if (mobileExplicit || (mobileScore >= 3 && mobileMaxWeight >= 2 && !webExplicit)) {
+    return {
+      decision: "mobile_app",
+      confidence: mobileMaxWeight === 3 || mobileScore >= 4 ? "high" : "medium",
+      score: mobileScore,
+      signals: mobileSignals,
+      reason: `Treated as a mobile app request. Signals: ${mobileSignals.slice(0, 2).join("; ")}.`,
+    };
+  }
+
+  // Strong E-commerce (note: "e-commerce website" or "Shopify store" is clearly E-commerce, not mixed)
+  if (ecomExplicit || (ecomScore >= 2 && ecomMaxWeight >= 2 && !webExplicit)) {
+    return {
+      decision: "ecommerce",
+      confidence: ecomMaxWeight === 3 || ecomScore >= 4 ? "high" : "medium",
+      score: ecomScore,
+      signals: Array.from(new Set([...ecomSignals, ...webSignals.slice(0, 1)])),
+      reason: `Treated as an e-commerce request. Signals: ${ecomSignals.slice(0, 2).join("; ")}.`,
+    };
+  }
+
+  // Contextual website intent layer
   let contextualStrong = false;
   if (!hasNonWebTask && !learning) {
     const intent = analyzeContextualIntent(text);
@@ -459,10 +616,6 @@ export function detectProjectType(rawText: string): ProjectTypeResult {
       (intent.showcase ? 1 : 0) +
       (intent.visitorAction ? 1 : 0);
 
-    // Promote natural-language indirect website descriptions when multiple intent dimensions co-occur:
-    // - deliveryCue ("shareable link", "somewhere people can", "without calling") + showcase or visitorAction
-    // - audience + showcase + visitorAction ("patients read treatments, check timings, request appointment")
-    // - business + showcase + visitorAction (when not a bare generic "booking system" / "learning platform")
     const hasDeliveryIntent = intent.deliveryCue && (intent.showcase || intent.visitorAction);
     const hasPublicWorkflowIntent = intent.audience && intent.showcase && intent.visitorAction;
     const hasBusinessWorkflowIntent =
@@ -476,39 +629,38 @@ export function detectProjectType(rawText: string): ProjectTypeResult {
         intent.digitalTransition)
     ) {
       contextualStrong = true;
-      const contextWeight =
-        hasDeliveryIntent || hasPublicWorkflowIntent ? 3 : 2;
-      score += contextWeight;
-      maxWeight = Math.max(maxWeight, contextWeight);
+      const contextWeight = hasDeliveryIntent || hasPublicWorkflowIntent ? 3 : 2;
+      webScore += contextWeight;
+      webMaxWeight = Math.max(webMaxWeight, contextWeight);
       for (const detail of intent.details) {
-        if (!signals.includes(detail)) signals.push(detail);
+        if (!webSignals.includes(detail)) webSignals.push(detail);
       }
     }
   }
 
-  // Suppress false positives from purely non-web tasks unless an explicit website signal is present
-  if (hasNonWebTask && !hasExplicit) {
+  // Suppress false positives from purely non-web tasks unless an explicit signal is present
+  if (hasNonWebTask && !webExplicit) {
     return {
       decision: "ambiguous",
       confidence: "low",
-      score: Math.min(score, 1),
-      signals,
+      score: Math.min(webScore, 1),
+      signals: webSignals,
       reason:
-        "This sounds like digital marketing, social media promotion, a document/script, or an offline task rather than a website build. What kind of digital presence or website do you need?",
+        "This sounds like digital marketing, social media promotion, a document/script, or an offline task rather than a project build. Choose a category if you want to analyse it anyway.",
     };
   }
 
   if (
     contextualStrong ||
-    (score >= 2 && maxWeight >= 2) ||
-    (matched.length >= 2 && score >= 2)
+    (webScore >= 2 && webMaxWeight >= 2) ||
+    (webMatched.length >= 2 && webScore >= 2)
   ) {
     return {
       decision: "website",
-      confidence: maxWeight === 3 || score >= 4 ? "high" : "medium",
-      score,
-      signals,
-      reason: `Treated as a website request. Signals: ${signals.slice(0, 2).join("; ")}.`,
+      confidence: webMaxWeight === 3 || webScore >= 4 ? "high" : "medium",
+      score: webScore,
+      signals: webSignals,
+      reason: `Treated as a website request. Signals: ${webSignals.slice(0, 2).join("; ")}.`,
     };
   }
 
@@ -516,11 +668,11 @@ export function detectProjectType(rawText: string): ProjectTypeResult {
   return {
     decision: "ambiguous",
     confidence: "low",
-    score,
-    signals,
+    score: Math.max(webScore, mobileScore, ecomScore),
+    signals: allSignals,
     reason: generic
-      ? `The request mentions "${generic}" but does not say what kind of digital presence you need. Is this a website project?`
-      : "The request does not clearly say what kind of digital presence you need. Is this a website project?",
+      ? `The request mentions "${generic}" without specifying the project type. Choose Website, Mobile App, or E-commerce to continue.`
+      : "The request does not clearly say whether you need a Website, Mobile App, or E-commerce store. Choose one to continue.",
   };
 }
 
@@ -538,14 +690,25 @@ export const PROJECT_TYPE_CASES: {
   { name: "explicit: WordPress site", text: "I want a WordPress site for my law firm", expected: "website" },
   { name: "explicit: home page", text: "Please make our home page more attractive", expected: "website" },
   { name: "explicit: online presence", text: "Need an online presence for my salon", expected: "website" },
-  // indirect website (original)
+  // indirect website
   { name: "indirect: browse menu + book table", text: "Customers should be able to browse our menu and book a table online.", expected: "website" },
-  { name: "indirect: see products + order online", text: "I run a bakery. I want people to see our products and place orders online.", expected: "website" },
-  { name: "indirect: online store", text: "We need an online store to sell handmade candles.", expected: "website" },
+  { name: "indirect: bakery products + order online (stays website)", text: "I run a bakery. I want people to see our products and place orders online.", expected: "website" },
   { name: "indirect: book appointments", text: "Clients should be able to book appointments online and see our services.", expected: "website" },
   { name: "indirect: named pages", text: "Need an About page, a Contact page and a gallery for my photography business.", expected: "website" },
   { name: "indirect: view products and contact", text: "I need a place where customers can view our products and contact us.", expected: "website" },
-  // indirect contextual intent (NEW — zero "website"/"online"/"page" keywords!)
+  // e-commerce (multi-domain update: online store / e-commerce / cart / checkout / Shopify)
+  { name: "ecommerce: online store handmade candles", text: "We need an online store to sell handmade candles.", expected: "ecommerce" },
+  { name: "ecommerce: e-commerce store shoes", text: "I want an e-commerce store to sell shoes", expected: "ecommerce" },
+  { name: "ecommerce: Shopify store", text: "Build a Shopify store with inventory management and order tracking.", expected: "ecommerce" },
+  { name: "ecommerce: cart and checkout", text: "Need a website with shopping cart, online checkout, and Razorpay payment gateway.", expected: "ecommerce" },
+  { name: "ecommerce: product variants and shipping", text: "Online shop selling clothes with product variants, shipping zones, and returns and refunds.", expected: "ecommerce" },
+  // mobile app (multi-domain update: mobile/Android/iOS apps are now supported)
+  { name: "mobile_app: android food delivery", text: "I want to build an Android app for food delivery.", expected: "mobile_app" },
+  { name: "mobile_app: mobile app browse + order", text: "Build a mobile app where customers can view our products and order online.", expected: "mobile_app" },
+  { name: "mobile_app: iOS fitness tracking", text: "Create an iOS app for fitness tracking", expected: "mobile_app" },
+  { name: "mobile_app: mobile app for business growth", text: "Develop a mobile application to grow my business.", expected: "mobile_app" },
+  { name: "mobile_app: Flutter + Play Store", text: "Build a Flutter app and publish on Google Play Store with push notifications.", expected: "mobile_app" },
+  // indirect contextual intent
   { name: "context: dental clinic appointment flow", text: "I run a dental clinic and want new patients to read about our treatments, check doctor timings, and request an appointment slot.", expected: "website" },
   { name: "context: custom furniture showcase + inquiry", text: "We make custom furniture and want somewhere people can explore past pieces, read customer feedback, and send an inquiry.", expected: "website" },
   { name: "context: photography studio albums + inquiry", text: "Launching a photography studio — I need somewhere couples can browse wedding albums and drop us a message to check availability.", expected: "website" },
@@ -555,8 +718,10 @@ export const PROJECT_TYPE_CASES: {
   { name: "context: camping gear rental reservation", text: "We rent out camping gear and want customers to check availability, compare rates, and reserve dates without calling us.", expected: "website" },
   { name: "context: shareable link menu + directions", text: "Just need a simple shareable link with our menu, prices, and map directions.", expected: "website" },
   { name: "context: auto garage quote + directions", text: "Auto repair garage in Madurai; drivers keep asking our service list, rates, and directions on WhatsApp — want all of it in one shareable link.", expected: "website" },
-  // business-to-digital presence intent (regression set)
-  { name: "digital intent: next level digitally", text: "I want to take my business to the next level digitally.", expected: "website" },
+  // business-to-digital presence intent
+  // Updated per multi-domain spec Section 5.3: broad digital transformation without specifying
+  // Website vs Mobile App vs E-commerce now asks the user via "ambiguous".
+  { name: "digital intent: next level digitally (multi-domain ambiguous)", text: "I want to take my business to the next level digitally.", expected: "ambiguous" },
   { name: "digital intent: bakery digital world", text: "Bring my bakery into the digital world so customers can discover us.", expected: "website" },
   { name: "digital intent: professional online presence", text: "Help my company establish a professional online presence.", expected: "website" },
   { name: "digital intent: accessible digitally", text: "Make my business accessible to customers digitally.", expected: "website" },
@@ -568,8 +733,7 @@ export const PROJECT_TYPE_CASES: {
   { name: "digital intent: connect digitally", text: "Help customers connect with my business digitally.", expected: "website" },
   { name: "digital trap: digital marketing only", text: "I want more customers through digital marketing.", expected: "ambiguous" },
   { name: "digital trap: Instagram followers & engagement", text: "Improve my Instagram followers and social media engagement.", expected: "ambiguous" },
-  { name: "digital unsupported: mobile app for growth", text: "Develop a mobile application to grow my business.", expected: "unsupported" },
-  // ambiguous
+  // ambiguous & mixed
   { name: "ambiguous: generic app", text: "I need an app for my restaurant.", expected: "ambiguous" },
   { name: "ambiguous: online alone", text: "I want something online for my shop.", expected: "ambiguous" },
   { name: "ambiguous: online platform only", text: "Need an online platform for my business.", expected: "ambiguous" },
@@ -578,6 +742,18 @@ export const PROJECT_TYPE_CASES: {
   { name: "ambiguous: gibberish", text: "asdkj qwe zxcvb", expected: "ambiguous" },
   { name: "ambiguous: web app + android app (mixed)", text: "I need a web app and an Android app for my clinic.", expected: "ambiguous" },
   { name: "ambiguous: website + iOS app (mixed)", text: "Build a modern website and an iOS app.", expected: "ambiguous" },
+  { name: "ambiguous: website + mobile app (mixed)", text: "Build a website and a mobile app for my shop", expected: "ambiguous" },
+  { name: "ambiguous: android app + online store (mixed)", text: "Need an Android app and an online store for my brand.", expected: "ambiguous" },
+  // negations across all supported categories
+  { name: "negation: no mobile app, wants website", text: "I don't need a mobile app. I only want a website for my restaurant.", expected: "website" },
+  { name: "negation: not ecommerce, showcase website", text: "Not an e-commerce store, just a product showcase website.", expected: "website" },
+  { name: "negation: no website, wants app", text: "I don't need a website, I need an app for my shop", expected: "ambiguous" },
+  { name: "negation: not Android, wants website", text: "Not an Android app, I need a website for my bakery", expected: "website" },
+  { name: "negation: no website, wants mobile app", text: "No need for a website, build an Android app for my gym.", expected: "mobile_app" },
+  { name: "negation: no website because wants Android app", text: "I don't want a website because I want an Android app.", expected: "mobile_app" },
+  { name: "negation: no mobile app just a website", text: "No need for a mobile app just a website", expected: "website" },
+  { name: "negation: do not build website but iOS app", text: "Do not build a website but an iOS app.", expected: "mobile_app" },
+  { name: "negation: \"no rush\" keeps website", text: "I need a website for my cafe, no rush", expected: "website" },
   // false positives that must NOT become website
   { name: "no false positive: hosting an event", text: "We are hosting an online event next week.", expected: "ambiguous" },
   { name: "no false positive: construction site", text: "The construction site needs a safety report.", expected: "ambiguous" },
@@ -589,12 +765,11 @@ export const PROJECT_TYPE_CASES: {
   { name: "no false positive: Instagram growth", text: "Our Instagram page needs more likes and followers from local shoppers.", expected: "ambiguous" },
   { name: "no false positive: phone-only booking note", text: "Customers will still call us and we should take orders by phone this week.", expected: "ambiguous" },
   // unsupported
-  { name: "unsupported: android app", text: "I want to build an Android app for food delivery.", expected: "unsupported" },
-  { name: "unsupported: mobile app with browsing", text: "Build a mobile app where customers can view our products and order online.", expected: "unsupported" },
   { name: "unsupported: chatbot", text: "Create a chatbot for customer support.", expected: "unsupported" },
   { name: "unsupported: logo design", text: "Design a logo for my startup.", expected: "unsupported" },
   { name: "unsupported: desktop app", text: "Need a desktop application for inventory.", expected: "unsupported" },
   { name: "unsupported: promo video edit", text: "Can you edit our promo video for the product launch?", expected: "unsupported" },
+  { name: "unsupported: brand identity", text: "Design a logo and brand identity for my bakery", expected: "unsupported" },
   // incomplete or unusual input
   { name: "input: empty", text: "", expected: "input:empty" },
   { name: "input: whitespace only", text: "   \n  ", expected: "input:empty" },
@@ -607,9 +782,6 @@ export const PROJECT_TYPE_CASES: {
   { name: "typo: wbesite", text: "Need a wbesite for our clinic", expected: "website" },
   { name: "format: web-site", text: "need a web-site for us", expected: "website" },
   { name: "format: ALL CAPS", text: "I NEED A WEBSITE FOR MY SHOP", expected: "website" },
-  { name: "negation: no website, wants app", text: "I don't need a website, I need an app for my shop", expected: "ambiguous" },
-  { name: "negation: not Android, wants website", text: "Not an Android app, I need a website for my bakery", expected: "website" },
-  { name: "negation: \"no rush\" keeps website", text: "I need a website for my cafe, no rush", expected: "website" },
   { name: "language: Tanglish with website", text: "Hi anna, en bakery ku oru website venum. Pickup mattum podhum.", expected: "website" },
   { name: "language: Tamil word for website", text: "எனக்கு என் கடைக்கு ஒரு இணையதளம் வேண்டும்", expected: "website" },
   { name: "language: Hindi word for website", text: "मुझे अपनी दुकान के लिए एक वेबसाइट चाहिए", expected: "website" },
@@ -618,7 +790,6 @@ export const PROJECT_TYPE_CASES: {
   // judge-style requests (regression set)
   { name: "judge: gym membership site", text: "Build a website for my gym with membership signup and class timetable", expected: "website" },
   { name: "judge: portfolio", text: "I need a portfolio for my photography work", expected: "website" },
-  { name: "judge: e-commerce store", text: "I want an e-commerce store to sell shoes", expected: "website" },
   { name: "judge: blog", text: "Create a blog where I post travel stories", expected: "website" },
   { name: "judge: wedding invitation page", text: "Wedding invitation page with RSVP and photos", expected: "website" },
   { name: "judge: NGO donation page", text: "NGO donation page where people can donate online", expected: "website" },
@@ -632,9 +803,6 @@ export const PROJECT_TYPE_CASES: {
   { name: "judge: church site", text: "Church needs a site with sermon videos, event calendar and online giving", expected: "website" },
   { name: "judge: hotel booking system (ask)", text: "Need a hotel booking system", expected: "ambiguous" },
   { name: "judge: learning platform (ask)", text: "Build an online learning platform for my students", expected: "ambiguous" },
-  { name: "judge: website + mobile app (ask)", text: "Build a website and a mobile app for my shop", expected: "ambiguous" },
-  { name: "judge: iOS app", text: "Create an iOS app for fitness tracking", expected: "unsupported" },
-  { name: "judge: brand identity", text: "Design a logo and brand identity for my bakery", expected: "unsupported" },
   { name: "trap: blog post writing", text: "Help me write a blog post about travel tips", expected: "ambiguous" },
   { name: "trap: summarise event page", text: "Summarise this event page for me", expected: "ambiguous" },
   { name: "trap: investment portfolio", text: "I need to track my investment portfolio in Excel", expected: "ambiguous" },
