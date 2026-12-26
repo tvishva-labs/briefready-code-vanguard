@@ -342,7 +342,7 @@ function classifyGeminiError(
     return {
       status: 503,
       code: "MISSING_API_KEY",
-      message: "final secret is not configured in Settings > Secrets.",
+      message: "GEMINI_API_KEY is not configured in Settings > Secrets.",
       retryable: false,
     };
   }
@@ -656,7 +656,7 @@ async function createApp() {
     }
     if (!API_KEY) {
       res.status(503).json({
-        error: "final secret is not configured in Settings > Secrets.",
+        error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",
         retryable: false,
       });
@@ -772,7 +772,7 @@ async function createApp() {
     }
     if (!API_KEY) {
       res.status(503).json({
-        error: "final secret is not configured in Settings > Secrets.",
+        error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",
         retryable: false,
       });
@@ -858,7 +858,7 @@ async function createApp() {
     }
     if (!API_KEY) {
       res.status(503).json({
-        error: "final secret is not configured in Settings > Secrets.",
+        error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",
         retryable: false,
       });
@@ -936,7 +936,7 @@ async function createApp() {
     }
     if (!API_KEY) {
       res.status(503).json({
-        error: "final secret is not configured in Settings > Secrets.",
+        error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
         code: "MISSING_API_KEY",
         retryable: false,
       });
