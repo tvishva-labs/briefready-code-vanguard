@@ -121,6 +121,9 @@ export default function App() {
   const [projectNameDraft, setProjectNameDraft] = useState("");
   const lastSavedSigRef = useRef<string | null>(null);
   const lastSavedHistCountRef = useRef<number>(0);
+  const [autoSaveRetry, setAutoSaveRetry] = useState(0);
+  const openProjectIdRef = useRef<string | undefined>(undefined);
+  openProjectIdRef.current = agentState?.projectId;
 
   const inputSectionRef = useRef<HTMLElement | null>(null);
   const replySectionRef = useRef<HTMLDivElement | null>(null);
@@ -198,7 +201,11 @@ export default function App() {
     if (sig === lastSavedSigRef.current) return;
 
     const timer = window.setTimeout(async () => {
-      if (saveInFlightRef.current) return;
+      if (saveInFlightRef.current) {
+        // Another save is still running: try again shortly instead of dropping this change.
+        setAutoSaveRetry((n) => n + 1);
+        return;
+      }
       saveInFlightRef.current = true;
       const allHist = agentState.historyEvents ?? [];
       const newEvents = allHist.slice(lastSavedHistCountRef.current);
@@ -211,9 +218,12 @@ export default function App() {
           state: agentState,
           historyEvents: newEvents.length > 0 ? newEvents : undefined,
         });
-        lastSavedSigRef.current = sig;
-        lastSavedHistCountRef.current = allHist.length;
-        setSaveStatus("saved");
+        // Ignore bookkeeping if the user has switched to another project meanwhile.
+        if (openProjectIdRef.current === agentState.projectId) {
+          lastSavedSigRef.current = sig;
+          lastSavedHistCountRef.current = allHist.length;
+          setSaveStatus("saved");
+        }
         void refreshProjects();
       } catch (err) {
         setSaveStatus("error");
@@ -224,7 +234,7 @@ export default function App() {
     }, 900);
 
     return () => window.clearTimeout(timer);
-  }, [agentState, refreshProjects]);
+  }, [agentState, refreshProjects, autoSaveRetry]);
 
   useEffect(() => {
     return () => {
@@ -468,10 +478,24 @@ export default function App() {
   const handleOpenSavedProject = async (id: string) => {
     setProjectsError(undefined);
     try {
+      // Save pending edits on the current project before replacing it.
+      if (agentState?.projectId && computeProjectStateSignature(agentState) !== lastSavedSigRef.current) {
+        const pending = (agentState.historyEvents ?? []).slice(lastSavedHistCountRef.current);
+        await updateSavedProject(agentState.projectId, {
+          category: agentState.category ?? "website",
+          readiness: agentState.readiness.score,
+          state: agentState,
+          historyEvents: pending.length > 0 ? pending : undefined,
+        });
+      }
       const [record, history] = await Promise.all([
         fetchSavedProject(id),
         fetchProjectHistory(id),
       ]);
+      const saved = record.state;
+      if (!Array.isArray(saved?.points) || !Array.isArray(saved?.decisions) || !saved?.readiness) {
+        throw new Error("This saved project is incomplete or damaged and cannot be opened.");
+      }
       const restored: AgentState = {
         ...record.state,
         category: record.category,

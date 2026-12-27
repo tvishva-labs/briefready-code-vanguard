@@ -34,6 +34,8 @@ export interface BackupFilePayload {
  * Generates or retrieves a cryptographically random 128-bit workspace key stored in localStorage.
  * Sent only in the X-Workspace-Key header (never in URLs or logs).
  */
+let memoryWorkspaceKey: string | null = null;
+
 export function getOrCreateWorkspaceKey(): string {
   try {
     const existing = window.localStorage.getItem(WORKSPACE_KEY_STORAGE);
@@ -46,10 +48,12 @@ export function getOrCreateWorkspaceKey(): string {
     window.localStorage.setItem(WORKSPACE_KEY_STORAGE, key);
     return key;
   } catch {
-    // Fallback ephemeral key in memory if storage is blocked
+    // Storage is blocked: keep ONE key in memory so the workspace stays stable for this page.
+    if (memoryWorkspaceKey) return memoryWorkspaceKey;
     const bytes = new Uint8Array(16);
     window.crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    memoryWorkspaceKey = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return memoryWorkspaceKey;
   }
 }
 

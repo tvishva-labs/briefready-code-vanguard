@@ -353,7 +353,7 @@ function insertHistoryRows(
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const seenInBatch = new Set<string>();
-  for (const ev of events.slice(0, 100)) {
+  for (const ev of events.slice(-1000)) {
     const eventType = ALLOWED_HISTORY_EVENTS.has(ev.eventType) ? ev.eventType : "project_saved";
     const decisionId = sanitizeOptionalText(ev.decisionId, 80);
     const oldValue = sanitizeOptionalText(ev.oldValue, 500);

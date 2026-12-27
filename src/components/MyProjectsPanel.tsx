@@ -14,6 +14,7 @@ import { CATEGORY_LABELS } from "../data/checklist.ts";
 import {
   buildBackupPayload,
   createSavedProject,
+  listSavedProjects,
   deleteSavedProject,
   fetchProjectHistory,
   fetchSavedProject,
@@ -132,8 +133,11 @@ export function MyProjectsPanel({
     setBusyMessage("Importing projects…");
     try {
       let importedCount = 0;
+      // Projects already in this workspace are skipped unless overwriting, so a retry can finish.
+      const mine = new Set((await listSavedProjects()).map((p) => p.id));
       for (const proj of payload.projects) {
-        await createSavedProject({
+        if (!overwriteExisting && proj.id && mine.has(proj.id)) continue;
+        const input = {
           id: proj.id,
           name: proj.name,
           category: proj.category,
@@ -142,14 +146,21 @@ export function MyProjectsPanel({
           historyEvents: [
             ...(proj.historyEvents ?? []),
             {
-              eventType: "project_imported",
+              eventType: "project_imported" as const,
               newValue: proj.name,
               sourceLabel: "JSON backup",
               createdAt: new Date().toISOString(),
             },
           ],
           overwriteExisting,
-        });
+        };
+        try {
+          await createSavedProject(input);
+        } catch (err) {
+          // The ID belongs to another workspace: import as a new copy.
+          if ((err as { code?: string }).code !== "PROJECT_ID_CONFLICT") throw err;
+          await createSavedProject({ ...input, id: undefined });
+        }
         importedCount += 1;
       }
       setPendingImport(null);

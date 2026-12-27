@@ -342,7 +342,7 @@ export function detectDeterministicIssues(
     // 4. Online payment "not required / not needed" vs request to pay online or via UPI/card/gateway
     const webNoPayQ = findSnippetQuote(
       sources,
-      /\b(?:no\s+online\s+payments?(?:\s+(?:needed|required))?(?!\s+(?:fee|fees|charge|charges|gateway\s+fee))|online\s+payments?\s+(?:are\s+|is\s+)?not\s+(?:required|needed)|(?:don'?t|do\s+not)\s+need\s+(?:any\s+)?online\s+payments?|without\s+(?:any\s+)?online\s+payments?|no\s+payments?\s+(?:on\s+the\s+site|online)(?:\s+(?:needed|required))?)\b/i,
+      /\b(?:no\s+online\s+payments?(?:\s+(?:needed|required))?(?!\s+(?:fee|fees|charge|charges|gateway\s+fee))|online\s+payments?\s+(?:are\s+|is\s+)?not\s+(?:required|needed)|(?:don'?t|do\s+not)\s+(?:need|want|require)\s+(?:any\s+)?online\s+payments?|without\s+(?:any\s+)?online\s+payments?|no\s+payments?\s+(?:on\s+the\s+site|online)(?:\s+(?:needed|required))?)\b/i,
       "order_fulfilment_payment",
     );
     const webPayOnlineReqQ = findSnippetQuote(
@@ -480,12 +480,12 @@ export function detectDeterministicIssues(
   if (category === "mobile_app") {
     const androidOnlyQ = findSnippetQuote(
       sources,
-      /\b(?:android[\s-]only|only\s+(?:on|for)\s+android|exclusively\s+(?:on|for)\s+android|just\s+(?:on|for)\s+android)\b/i,
+      /\b(?:android[\s-]only|only\s+(?:on|for)\s+android|(?<!not\s)only\s+android(?!\s+(?:and|or)\b)|exclusively\s+(?:on|for)\s+android|just\s+(?:on|for)\s+android)\b/i,
       "target_platforms",
     );
     const iosConflictQ = findSnippetQuote(
       sources,
-      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone|ipad)|(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?(?:ios|iphone|ipad)|(?:works?|runs?)\s+on\s+(?:ios|iphone|ipad)|support\s+(?:for\s+)?(?:ios|iphone|ipad)|on\s+(?:an?\s+)?(?:ios|iphone|ipad)\s+(?:too|as\s+well))\b/i,
+      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone|ipad)|(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?(?:ios|iphone|ipad)|(?:works?|runs?)\s+on\s+(?:ios|iphone|ipad)|support\s+(?:for\s+)?(?:ios|iphone|ipad)|on\s+(?:an?\s+)?(?:ios|iphone|ipad)\s+(?:too|as\s+well)|also\s+(?:need|want)\s+(?:it\s+)?(?:on|for)\s+(?:ios|iphone|ipad))\b/i,
       "target_platforms",
     );
     const iosOnlyQ = findSnippetQuote(
@@ -495,7 +495,7 @@ export function detectDeterministicIssues(
     );
     const androidConflictQ = findSnippetQuote(
       sources,
-      /\b(?:(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?android|(?:works?|runs?)\s+on\s+android|support\s+(?:for\s+)?android|on\s+android\s+(?:too|as\s+well))\b/i,
+      /\b(?:(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?android|(?:works?|runs?)\s+on\s+android|support\s+(?:for\s+)?android|on\s+android\s+(?:too|as\s+well)|also\s+(?:need|want)\s+(?:it\s+)?(?:on|for)\s+android)\b/i,
       "target_platforms",
     );
     const isDeferredIosPhase =
@@ -596,7 +596,7 @@ export function detectDeterministicIssues(
       );
     const needsAccountsQ = findSnippetQuote(
       sources,
-      /\b(?:create\s+(?:an?\s+)?accounts?|sign\s?up\s+and\s+log\s?in|user\s+profiles?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync|(?:each|every|all)\s+(?:user|customer|member)s?\s+(?:should|must|will|needs?\s+to|can)\s+(?:have\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|own\s+account\s+and\s+password|accounts?\s+with\s+passwords?)\b/i,
+      /\b(?:create\s+(?:an?\s+)?accounts?|sign\s?up\s+and\s+log\s?in|user\s+profiles?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync|(?:each|every|all)\s+(?:user|customer|member)s?\s+(?:should|must|will|needs?\s+to|can)\s+(?:have\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|own\s+account\s+and\s+password|accounts?\s+with\s+passwords?|(?<!n't\s)(?<!not\s)(?:must|need\s+to|have\s+to|required\s+to)\s+(?:sign|log)\s?in)\b/i,
       "user_accounts",
     );
     if (noAccountsQ && needsAccountsQ && !mobVisitorNoLoginAdminOnly) {
@@ -718,7 +718,7 @@ export function detectDeterministicIssues(
   if (category === "ecommerce") {
     const noOnlinePayQ = findSnippetQuote(
       sources,
-      /\b(?:online\s+payments?\s+(?:are\s+|is\s+)?not\s+(?:required|needed)|(?:don'?t|do\s+not)\s+need\s+(?:any\s+)?online\s+payments?|no\s+online\s+payments?(?:\s+(?:needed|required))?(?!\s+(?:fee|fees|charge|charges))|without\s+(?:any\s+)?online\s+payments?|no\s+payments?\s+(?:on\s+the\s+site|online)(?:\s+(?:needed|required))?|cod\s+only|cash\s+on\s+delivery\s+only)\b/i,
+      /\b(?:online\s+payments?\s+(?:are\s+|is\s+)?not\s+(?:required|needed)|(?:don'?t|do\s+not)\s+(?:need|want|require)\s+(?:any\s+)?online\s+payments?|no\s+online\s+payments?(?:\s+(?:needed|required))?(?!\s+(?:fee|fees|charge|charges))|without\s+(?:any\s+)?online\s+payments?|no\s+payments?\s+(?:on\s+the\s+site|online)(?:\s+(?:needed|required))?|cod\s+only|cash\s+on\s+delivery\s+only)\b/i,
       "payment_methods",
     );
     const onlineCheckoutQ = findSnippetQuote(
@@ -743,6 +743,33 @@ export function detectDeterministicIssues(
             labelB: "Online payment checkout",
             valueA: "Cash on Delivery only (no online payment)",
             valueB: "Online payment enabled at checkout",
+            targetChecklistId: "payment_methods",
+            targetSubField: "payment_methods",
+          }),
+          existingById,
+        ),
+      );
+    }
+
+    const noCodQ = findSnippetQuote(sources, /\b(?:no|without|don'?t\s+(?:need|want|offer|accept|allow))\s+(?:cash[\s-]on[\s-]delivery|cod)\b/i, "payment_methods");
+    const yesCodQ = findSnippetQuote(sources, /(?<!n't\s)(?<!not\s)\b(?:allow|accept|offer|enable|include|need|want)\s+(?:cash[\s-]on[\s-]delivery|cod)\b/i, "payment_methods");
+    if (noCodQ && yesCodQ) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: "det-ecom-nocod-vs-cod",
+            type: "contradiction",
+            severity: "blocking",
+            relationType: "conflicts_with",
+            involvedDecisionIds: ["payment_methods"],
+            evidenceQuotes: [noCodQ, yesCodQ],
+            plainLanguageExplanation: "The request both refuses and asks for Cash on Delivery.",
+            whyItMatters: "Cash on Delivery changes checkout, order confirmation and cash reconciliation.",
+            clarificationQuestion: "Should the store offer Cash on Delivery, and if only for some areas, which ones?",
+            labelA: "No Cash on Delivery",
+            labelB: "Offer Cash on Delivery",
+            valueA: "Cash on Delivery not offered",
+            valueB: "Cash on Delivery offered",
             targetChecklistId: "payment_methods",
             targetSubField: "payment_methods",
           }),

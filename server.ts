@@ -510,6 +510,7 @@ function classifyGeminiError(
 ): { status: number; code: string; message: string; retryable: boolean; retryAfterSeconds?: number } {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
+  console.error("Gemini request failed:", msg.slice(0, 300));
   if (!API_KEY) {
     return {
       status: 503,
@@ -547,7 +548,7 @@ function classifyGeminiError(
   return {
     status: 502,
     code: "UPSTREAM_ERROR",
-    message: msg || "Failed to reach Gemini API.",
+    message: "The AI service is temporarily unavailable. Please try again.",
     retryable: true,
   };
 }
@@ -1372,6 +1373,18 @@ export async function createApp(options?: CreateAppOptions) {
       guestSlot?.release();
     }
   });
+
+  // Bad or oversized JSON on any API route returns a JSON error, never an HTML stack trace.
+  app.use(
+    "/api",
+    (err: { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      const status = err?.status === 413 ? 413 : err?.status === 400 ? 400 : 500;
+      const code = status === 413 ? "TOO_LARGE" : status === 400 ? "BAD_JSON" : "SERVER_ERROR";
+      const error =
+        status === 413 ? "Request is too large." : status === 400 ? "Malformed JSON body." : "Unexpected server error.";
+      res.status(status).json({ error, code, retryable: false });
+    },
+  );
 
   const attachVite = options?.attachVite ?? true;
   if (attachVite) {
