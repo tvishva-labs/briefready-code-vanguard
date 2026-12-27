@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { AlertCircle, AlertTriangle, Check, Copy, HelpCircle, MessageCircle } from "lucide-react";
-import { composeWhatsAppMessage } from "../services/ranker.ts";
+import { AlertCircle, AlertTriangle, Check, Copy, ExternalLink, HelpCircle, MessageCircle } from "lucide-react";
+import { buildWhatsAppShareLink, composeWhatsAppMessage } from "../services/ranker.ts";
 import type { ProjectCategory, Question } from "../types.ts";
 
 interface RankedQuestionsPanelProps {
@@ -14,6 +14,7 @@ export function RankedQuestionsPanel({
 }: RankedQuestionsPanelProps) {
   const [copiedQuestions, setCopiedQuestions] = useState(false);
   const [copiedWa, setCopiedWa] = useState(false);
+  const [waTooLongNotice, setWaTooLongNotice] = useState(false);
   const [tone, setTone] = useState<"friendly" | "formal">("friendly");
   const [limit, setLimit] = useState<"top3" | "all">("top3");
 
@@ -37,6 +38,22 @@ export function RankedQuestionsPanel({
     .join("\n\n");
 
   const waMessage = composeWhatsAppMessage(questions, tone, limit, category);
+  const waShare = buildWhatsAppShareLink(waMessage, questions.length > 0);
+
+  const handleWaTooLong = async () => {
+    try {
+      await navigator.clipboard.writeText(waMessage);
+    } catch {
+      const el = document.createElement("textarea");
+      el.value = waMessage;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand("copy");
+      document.body.removeChild(el);
+    }
+    setWaTooLongNotice(true);
+    setTimeout(() => setWaTooLongNotice(false), 5000);
+  };
 
   return (
     <section
@@ -183,29 +200,72 @@ export function RankedQuestionsPanel({
           {waMessage}
         </pre>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
           <p className="text-[11px] text-[#94A8CE]">
             Built from a deterministic template (no AI). Nothing is sent automatically.
           </p>
-          <button
-            type="button"
-            onClick={() => copyText(waMessage, setCopiedWa)}
-            aria-label="Copy WhatsApp message"
-            className="cta-mint inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs cursor-pointer"
-          >
-            {copiedWa ? (
-              <>
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                Copied
-              </>
+          <div className="flex flex-wrap items-center gap-2">
+            {questions.length === 0 ? (
+              <button
+                type="button"
+                disabled
+                aria-label="Send questions on WhatsApp (no open questions)"
+                className="cta-ghost inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                Send on WhatsApp
+              </button>
+            ) : waShare.tooLong || !waShare.url ? (
+              <button
+                type="button"
+                onClick={handleWaTooLong}
+                aria-label="Message too long for WhatsApp link — copy to clipboard"
+                className="cta-ghost inline-flex items-center gap-1.5 rounded-full border-[#25D366]/45 px-3.5 py-1.5 text-xs font-medium text-[#86EFAC] cursor-pointer"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                Send on WhatsApp
+              </button>
             ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                Copy message
-              </>
+              <a
+                href={waShare.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open WhatsApp with clarifying questions in a new tab"
+                className="cta-ghost inline-flex items-center gap-1.5 rounded-full border-[#25D366]/45 px-3.5 py-1.5 text-xs font-medium text-[#86EFAC] hover:border-[#25D366]/80 hover:bg-[#25D366]/12"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                Send on WhatsApp
+              </a>
             )}
-          </button>
+            <button
+              type="button"
+              onClick={() => copyText(waMessage, setCopiedWa)}
+              aria-label="Copy WhatsApp message"
+              className="cta-mint inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs cursor-pointer"
+            >
+              {copiedWa ? (
+                <>
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  Copy message
+                </>
+              )}
+            </button>
+          </div>
         </div>
+
+        {waTooLongNotice && (
+          <p
+            role="status"
+            className="rounded-xl border border-[#FBBF24]/40 bg-[#FBBF24]/12 px-3.5 py-2 text-xs text-[#FDE68A]"
+          >
+            This message is too long for a WhatsApp link, so it was copied to your clipboard. Paste it into WhatsApp to send.
+          </p>
+        )}
       </div>
     </section>
   );

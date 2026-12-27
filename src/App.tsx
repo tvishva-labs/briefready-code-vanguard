@@ -27,6 +27,7 @@ import { LoginPage } from "./components/LoginPage.tsx";
 import { MyProjectsPanel } from "./components/MyProjectsPanel.tsx";
 import { OriginalRequestPanel } from "./components/OriginalRequestPanel.tsx";
 import { PointCardsSection } from "./components/PointCardsSection.tsx";
+import { PrintableBriefReport } from "./components/PrintableBriefReport.tsx";
 import { RankedQuestionsPanel } from "./components/RankedQuestionsPanel.tsx";
 import { ReadinessCard } from "./components/ReadinessCard.tsx";
 import { RobotMascot3D, type RobotMood } from "./components/RobotMascot3D.tsx";
@@ -40,6 +41,8 @@ import {
   subscribeAiCallCount,
   subscribeGuestUsage,
 } from "./services/gemini.ts";
+import { exportBriefAsPdf } from "./services/printableBrief.ts";
+import { computeReplyComparison, type ReplyComparisonSummary } from "./services/replyComparison.ts";
 import {
   applyReplyExtraction,
   clearAnalysisCache,
@@ -98,6 +101,7 @@ export default function App() {
   const [analysisError, setAnalysisError] = useState<string | undefined>(undefined);
   const [isUpdatingReply, setIsUpdatingReply] = useState(false);
   const [replyError, setReplyError] = useState<string | undefined>(undefined);
+  const [replyComparison, setReplyComparison] = useState<ReplyComparisonSummary | null>(null);
 
   const [aiCallCount, setAiCallCount] = useState<number>(() => getAiCallCount());
   const [cooldownRemaining, setCooldownRemaining] = useState(0);
@@ -332,6 +336,7 @@ export default function App() {
     setAnalysisError(undefined);
     setLiveSteps([]);
     setReplyError(undefined);
+    setReplyComparison(null);
     setSelectedPointId(null);
 
     const callsBefore = getAiCallCount();
@@ -376,6 +381,7 @@ export default function App() {
     setIsAnalysing(true);
     setLiveSteps([]);
     setReplyError(undefined);
+    setReplyComparison(null);
     setSelectedPointId(null);
 
     try {
@@ -475,6 +481,7 @@ export default function App() {
       };
       setRequestText(restored.originalText || "");
       setSelectedSampleId("");
+      setReplyComparison(null);
       setAgentState(restored);
       setProjectNameDraft(record.name);
       lastSavedSigRef.current = computeProjectStateSignature(restored);
@@ -530,6 +537,7 @@ export default function App() {
     setAgentState(null);
     setLiveSteps([]);
     setReplyError(undefined);
+    setReplyComparison(null);
     setSelectedPointId(null);
     setHoveredGroup(null);
     setPulseKey(0);
@@ -560,6 +568,7 @@ export default function App() {
       setAgentState(null);
       setLiveSteps([]);
       setReplyError(undefined);
+      setReplyComparison(null);
       setSelectedPointId(null);
       setHoveredGroup(null);
       setPulseKey(0);
@@ -741,6 +750,13 @@ export default function App() {
     });
   };
 
+  const handleDownloadPdf = useCallback((): string => {
+    if (!agentState || agentState.status !== "complete") {
+      return "Run an analysis first to export the project brief.";
+    }
+    return exportBriefAsPdf(agentState).message;
+  }, [agentState]);
+
   const handleSubmitReply = async (replyText: string): Promise<boolean> => {
     if (
       !agentState ||
@@ -750,13 +766,14 @@ export default function App() {
     ) {
       return false;
     }
+    const beforeSnapshot = agentState;
     replyInFlightRef.current = true;
     setIsUpdatingReply(true);
     setReplyError(undefined);
 
     try {
       const { nextState, error, rateLimitRetryAfterSeconds } = await updateFromReply(
-        agentState,
+        beforeSnapshot,
         replyText,
         { simulateFailure },
       );
@@ -764,6 +781,9 @@ export default function App() {
       setAgentState(nextState);
       if (error) {
         setReplyError(error);
+        setReplyComparison(null);
+      } else if (nextState.replies.length > beforeSnapshot.replies.length) {
+        setReplyComparison(computeReplyComparison(beforeSnapshot, nextState));
       }
       if (rateLimitRetryAfterSeconds && rateLimitRetryAfterSeconds > 0) {
         void waitForRateLimitCountdown(
@@ -773,6 +793,7 @@ export default function App() {
       }
       return !error;
     } catch (err) {
+      setReplyComparison(null);
       setReplyError(
         err instanceof Error
           ? err.message
@@ -849,10 +870,11 @@ export default function App() {
   const userLabel = user?.displayName?.trim() || user?.email || null;
 
   return (
-    <div className="briefready-canvas relative min-h-screen flex flex-col text-[#F6F9FF]">
-      <AmbientBackdrop />
+    <>
+      <div className="briefready-canvas no-print relative min-h-screen flex flex-col text-[#F6F9FF]">
+        <AmbientBackdrop />
 
-      <div className="relative z-10 flex min-h-screen flex-col">
+        <div className="relative z-10 flex min-h-screen flex-col">
         <Header
           activeTab={activeTab}
           onTabChange={setActiveTab}
@@ -1364,6 +1386,7 @@ export default function App() {
                       onBriefChange={handleBriefChange}
                       onResetBrief={handleResetBrief}
                       onToggleDeliverable={handleToggleDeliverable}
+                      onDownloadPdf={handleDownloadPdf}
                     />
 
                     <ConflictsPanel
@@ -1380,6 +1403,8 @@ export default function App() {
                       <ClientReplyPanel
                         replies={agentState.replies}
                         latestChanges={agentState.latestChanges}
+                        replyComparison={replyComparison}
+                        issues={agentState.issues ?? []}
                         isUpdating={isUpdatingReply}
                         errorMessage={replyError}
                         onSubmitReply={handleSubmitReply}
@@ -1442,11 +1467,14 @@ export default function App() {
         </footer>
       </div>
 
-      <GuestLimitModal
-        open={guestModalOpen}
-        reason={guestModalReason}
-        onClose={() => setGuestModalOpen(false)}
-      />
-    </div>
+        <GuestLimitModal
+          open={guestModalOpen}
+          reason={guestModalReason}
+          onClose={() => setGuestModalOpen(false)}
+        />
+      </div>
+
+      <PrintableBriefReport state={agentState} />
+    </>
   );
 }

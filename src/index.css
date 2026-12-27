@@ -764,3 +764,217 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* =========================================================
+   Print-to-PDF Brief Layout
+   ========================================================= */
+.print-only-report {
+  display: none;
+}
+
+@page {
+  margin: 14mm 14mm;
+  size: auto;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    font-family: "Sora", "Noto Sans Tamil", "Noto Sans Devanagari", "Nirmala UI", "Latha", system-ui, sans-serif !important;
+    line-height: 1.5 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-report {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    overflow: visible !important;
+    font-family: "Sora", "Noto Sans Tamil", "Noto Sans Devanagari", "Nirmala UI", "Latha", system-ui, sans-serif !important;
+    font-size: 11pt !important;
+    font-weight: 400 !important;
+  }
+
+  .print-report-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    border-bottom: 2px solid #0f172a;
+    padding-bottom: 12px;
+    margin-bottom: 18px;
+    break-after: avoid;
+  }
+
+  .print-brand {
+    font-size: 9pt;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #0f766e !important;
+    margin: 0 0 2px 0;
+  }
+
+  .print-title {
+    font-size: 19pt;
+    font-weight: 700;
+    color: #0f172a !important;
+    margin: 0;
+    line-height: 1.25;
+  }
+
+  .print-meta {
+    font-size: 9.5pt;
+    color: #334155 !important;
+    text-align: right;
+    line-height: 1.55;
+  }
+
+  .print-meta-label {
+    font-weight: 600;
+    color: #0f172a !important;
+  }
+
+  .print-section {
+    margin-bottom: 18px;
+    overflow: visible !important;
+  }
+
+  .print-heading {
+    font-size: 12.5pt;
+    font-weight: 700;
+    color: #0f172a !important;
+    border-bottom: 1px solid #cbd5e1;
+    padding-bottom: 4px;
+    margin: 0 0 8px 0;
+    break-after: avoid;
+  }
+
+  .print-subtext {
+    font-size: 9pt;
+    color: #475569 !important;
+    margin: 0 0 8px 0;
+  }
+
+  .print-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9.5pt;
+  }
+
+  .print-table th,
+  .print-table td {
+    border: 1px solid #cbd5e1;
+    padding: 6px 8px;
+    text-align: left;
+    vertical-align: top;
+    word-break: break-word;
+  }
+
+  .print-table thead th {
+    background: #f1f5f9 !important;
+    color: #0f172a !important;
+    font-weight: 600;
+  }
+
+  .print-table tr {
+    break-inside: avoid;
+  }
+
+  .print-cell-label {
+    width: 30%;
+    font-weight: 600;
+    color: #0f172a !important;
+  }
+
+  .print-cell-confirmed {
+    color: #0f172a !important;
+  }
+
+  .print-cell-tbc {
+    color: #64748b !important;
+    font-style: italic;
+  }
+
+  .print-brief-body {
+    white-space: pre-wrap !important;
+    word-wrap: break-word !important;
+    overflow-wrap: anywhere !important;
+    font-family: "Sora", "Noto Sans Tamil", "Noto Sans Devanagari", "Nirmala UI", "Latha", system-ui, sans-serif !important;
+    font-size: 10pt !important;
+    line-height: 1.55 !important;
+    color: #111827 !important;
+    background: #f8fafc !important;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin: 0;
+  }
+
+  .print-list,
+  .print-ordered-list {
+    margin: 0;
+    padding-left: 18px;
+  }
+
+  .print-list-item {
+    margin-bottom: 10px;
+    break-inside: avoid;
+  }
+
+  .print-item-title {
+    font-size: 10pt;
+    color: #0f172a !important;
+    margin-bottom: 3px;
+  }
+
+  .print-item-tag {
+    display: inline-block;
+    font-size: 8pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    border: 1px solid #94a3b8;
+    border-radius: 3px;
+    padding: 0 5px;
+    color: #0f172a !important;
+    background: #f1f5f9 !important;
+  }
+
+  .print-quote-list {
+    margin: 3px 0 3px 16px;
+    padding: 0;
+    font-size: 9pt;
+    color: #334155 !important;
+  }
+
+  .print-item-note {
+    font-size: 9pt;
+    color: #475569 !important;
+    margin: 2px 0 0 0;
+  }
+
+  .print-empty {
+    font-size: 9.5pt;
+    color: #64748b !important;
+    font-style: italic;
+    margin: 0;
+  }
+}
+

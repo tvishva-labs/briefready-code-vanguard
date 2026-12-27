@@ -21,9 +21,9 @@ BriefReady separates **AI extraction** from **deterministic decision-making**. G
 - **Strict verbatim quote verification**: Every confirmed point must match a contiguous substring of the client's original text or follow-up reply (no fuzzy matching, no translation).
 - **Conflict, tension & dependency detection**: Flags direct contradictions (blocking), scope/budget/deadline tensions, category prerequisites, and changed client decisions.
 - **Human-in-the-loop controls**: Approve, Edit, Reject, Dismiss, and Resolve controls keep every final decision under reviewer control. Unresolved blocking contradictions cannot be confirmed.
-- **Confirmed-only Markdown brief & deliverables**: Unconfirmed or conflicting fields display `"To be confirmed"` or `"Conflict — needs clarification"` — never invented details.
-- **Ranked clarifying questions & WhatsApp template**: Prioritises open contradictions, changed decisions, tensions, and high-weight checklist gaps.
-- **Client reply clarification loop**: Validates follow-up reply quotes strictly against the reply text, keeps the user's draft intact on submission failures, and creates `changed_decision` review items instead of silently overwriting confirmed decisions.
+- **Confirmed-only Markdown brief, print-to-PDF & deliverables**: Unconfirmed or conflicting fields display `"To be confirmed"` or `"Conflict — needs clarification"` — never invented details. Export edits as Markdown or via the browser's print-to-PDF layout (white background, dark text, Tamil/Hindi font support, no nav/buttons/mascot).
+- **Ranked clarifying questions & WhatsApp template**: Prioritises open contradictions, changed decisions, tensions, and high-weight checklist gaps, with copy and **Send on WhatsApp** (`https://wa.me/?text=`, clipboard fallback if too long).
+- **Client reply clarification loop**: Validates follow-up reply quotes strictly against the reply text, keeps the user's draft intact on submission failures, shows a compact **Before vs After** comparison card (readiness, unresolved conflicts, missing/confirmed items, honest drops, and pending changed decisions), and creates `changed_decision` review items instead of silently overwriting confirmed decisions.
 - **Persistent project memory & decision history**: Save, auto-save (after explicit first save), reopen, rename, delete, and audit projects in SQLite with deduplicated history events and JSON backup export/import.
 - **Optional sign-in & guest access**: Visitors can sign in with Google or Email/Password (Firebase Authentication only — no Firestore) or enter Guest Mode immediately with **5 free live analyses** (failed calls, retries, fallback mode, saved results, demo project, client replies, and self-checks do not count toward those 5). Separate per-route guest caps and per-IP rate limits protect Gemini quota on all AI endpoints.
 - **Safe fallback & reliability guards**: Server-side (`22s`) and client-side (`25s` Gemini / `15s` API) timeouts, strict JSON schema and allowed-ID validation, one safe retry after `5` seconds (`RETRY_DELAY_MS = 5000`) on transient failures, double-click submission guards, `"Not saved"` + **Retry** recovery UI, and labelled rule-based fallback mode that still runs deterministic conflict/dependency detection and supports client replies.
@@ -208,7 +208,8 @@ npm start
   - Conflicts in fallback mode (`runFallbackAnalysis`) with readiness blocking and client replies on fallback-created projects
   - Broader contradiction rules (one-page vs separate pages, no login vs user accounts, Android-only vs iPhone, no online payments vs UPI) plus rewordings and compatible negative cases
   - Separate SQLite-backed guest caps on secondary Gemini routes (without affecting `/extract`'s 5 free analyses) and per-IP sliding-window rate limits across all four `/api/gemini/*` routes including proxied `X-Forwarded-For` IP separation
-  - Latest run: **21/21 tests passed** across **9 suites** (exit code `0`).
+  - WhatsApp share link builder (encoding, empty-questions disable, encoded URL length limit including Tamil/Hindi) and Before vs After reply comparison (improvements, honest drops, and pending changed decisions)
+  - Latest run: **25/25 tests passed** across **10 suites** (exit code `0`).
 - **In-app Test Lab**: Open the **Test Lab** tab, keep **Saved (0 AI calls)** selected to verify the 7 saved samples across Website, Mobile App, and E-commerce, and click **Run self-checks** to execute all **146** deterministic unit checks. Signed-in users can switch to **Run live** to test presets against Gemini.
 - **Type-check & build**: `npm run lint` (`tsc --noEmit`) and `npm run build` (`vite build`) pass cleanly.
 
@@ -220,7 +221,7 @@ npm start
 - **Single-browser guest key**: Clearing browser `localStorage` removes access to previously saved guest projects unless you have exported a JSON backup or signed in to migrate them.
 - **Quote matching vs comprehension**: A verbatim quote proves where text came from, not that the AI captured every nuance — human review of every card and conflict remains essential.
 - **Evaluation scope**: Test Lab and `npm test` cover a focused prototype suite and do not prove general real-world accuracy.
-- **No direct messaging or PDF export**: BriefReady composes WhatsApp/email clarification templates for copy-paste; it does not send messages automatically or export PDF/Word files.
+- **No direct messaging or Word export**: BriefReady composes WhatsApp/email clarification templates for copy-paste or opening in WhatsApp via `wa.me` (you choose the contact and press send); it does not send messages automatically or export Word files. PDF export uses the browser's built-in print-to-PDF dialog.
 - **Browser UI flows in automated runs**: Automated tests verify backend API routes, SQLite persistence, and logic modules; interactive browser click-throughs (Google sign-in popup, Email/Password sign-up, visual phone-width inspection at `375px`) require manual browser verification.
 
 ---

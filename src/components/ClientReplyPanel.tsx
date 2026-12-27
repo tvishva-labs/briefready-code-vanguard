@@ -1,19 +1,29 @@
 import { useState } from "react";
-import { ArrowRight, Loader2, MessageSquarePlus, RefreshCw } from "lucide-react";
+import { ArrowDownRight, ArrowRight, ArrowUpRight, Clock, Loader2, MessageSquarePlus, Minus, RefreshCw } from "lucide-react";
 import { DEFAULT_CLIENT_REPLY_EXAMPLE } from "../data/samples.ts";
-import type { ReplyRecord, WhatChangedRow } from "../types.ts";
+import type { ReplyComparisonSummary } from "../services/replyComparison.ts";
+import type { ProjectIssue, ReplyRecord, WhatChangedRow } from "../types.ts";
 
 interface ClientReplyPanelProps {
   replies: ReplyRecord[];
   latestChanges: WhatChangedRow[];
+  replyComparison?: ReplyComparisonSummary | null;
+  issues?: ProjectIssue[];
   isUpdating: boolean;
   errorMessage?: string;
   onSubmitReply: (replyText: string) => Promise<boolean>;
 }
 
+function formatDelta(delta: number): string {
+  if (delta > 0) return `+${delta}`;
+  return String(delta);
+}
+
 export function ClientReplyPanel({
   replies,
   latestChanges,
+  replyComparison,
+  issues = [],
   isUpdating,
   errorMessage,
   onSubmitReply,
@@ -105,6 +115,160 @@ export function ClientReplyPanel({
           className="rounded-xl border border-[#F43F5E]/40 bg-[#F43F5E]/14 px-3.5 py-2.5 text-xs text-[#FECDD3]"
         >
           {errorMessage}
+        </div>
+      )}
+
+      {!errorMessage && replyComparison && (
+        <div
+          aria-label={`Before vs after client reply ${replyComparison.replyNumber}`}
+          className="rounded-xl border border-white/12 bg-[#070E20]/85 p-3.5 sm:p-4 space-y-3 animate-card-in"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white">
+              Before vs After (Reply {replyComparison.replyNumber})
+            </h3>
+            {replyComparison.hasRegression && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#F43F5E]/40 bg-[#F43F5E]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#FDA4AF]">
+                Includes drop
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {[
+              {
+                label: "Readiness",
+                metric: replyComparison.readiness,
+                suffix: "",
+                higherIsBetter: true,
+              },
+              {
+                label: "Unresolved conflicts",
+                metric: replyComparison.unresolvedConflicts,
+                suffix: "",
+                higherIsBetter: false,
+              },
+              {
+                label: "Missing items",
+                metric: replyComparison.missingItems,
+                suffix: "",
+                higherIsBetter: false,
+              },
+              {
+                label: "Confirmed items",
+                metric: replyComparison.confirmedItems,
+                suffix: "",
+                higherIsBetter: true,
+              },
+            ].map(({ label, metric, higherIsBetter }) => {
+              const improved = higherIsBetter ? metric.delta > 0 : metric.delta < 0;
+              const regressed = higherIsBetter ? metric.delta < 0 : metric.delta > 0;
+              const deltaColor = improved
+                ? "text-[#4ADE80]"
+                : regressed
+                  ? "text-[#FDA4AF]"
+                  : "text-[#94A8CE]";
+              return (
+                <div
+                  key={label}
+                  className="rounded-lg border border-white/10 bg-[#050B1A]/90 px-2.5 py-2"
+                >
+                  <p className="text-[11px] text-[#94A8CE] leading-tight">{label}</p>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 tabular-nums">
+                    <span className="text-xs text-[#7F91B5]">{metric.before}</span>
+                    <ArrowRight className="h-3 w-3 text-[#64748B] shrink-0 self-center" aria-hidden="true" />
+                    <span className="text-sm font-semibold text-white">{metric.after}</span>
+                    <span className={`inline-flex items-center text-[11px] font-medium ${deltaColor}`}>
+                      {metric.delta > 0 ? (
+                        <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                      ) : metric.delta < 0 ? (
+                        <ArrowDownRight className="h-3 w-3" aria-hidden="true" />
+                      ) : (
+                        <Minus className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      {formatDelta(metric.delta)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {(() => {
+            const liveOpenChangedIds = new Set(
+              issues
+                .filter((i) => i.status === "open" && i.type === "changed_decision")
+                .map((i) => i.id),
+            );
+            const items = replyComparison.items;
+            const pendingCount = items.filter((item) => {
+              if (item.kind !== "pending_approval") return false;
+              return item.issueId ? liveOpenChangedIds.has(item.issueId) : true;
+            }).length;
+
+            if (items.length === 0 && pendingCount === 0) {
+              return (
+                <p className="text-xs text-[#94A8CE]">
+                  No confirmed items, conflicts, or pending decisions changed from this reply.
+                </p>
+              );
+            }
+
+            return (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] font-medium text-[#C2CEE8]">Changes in this reply</p>
+                  {pendingCount > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-[#FDE68A]">
+                      <Clock className="h-3 w-3" aria-hidden="true" />
+                      {pendingCount} pending approval
+                    </span>
+                  )}
+                </div>
+                <ul className="divide-y divide-white/8 rounded-lg border border-white/10 bg-[#050B1A]/75">
+                  {items.map((item) => {
+                    const isStillPending =
+                      item.kind === "pending_approval" &&
+                      (item.issueId ? liveOpenChangedIds.has(item.issueId) : true);
+                    const valueColor =
+                      isStillPending
+                        ? "text-[#FDE68A]"
+                        : item.direction === "regressed"
+                          ? "text-[#FDA4AF]"
+                          : item.direction === "improved"
+                            ? "text-[#4ADE80]"
+                            : "text-[#C2CEE8]";
+                    return (
+                      <li key={item.id} className="px-3 py-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="font-medium text-white">{item.label}</span>
+                          {isStillPending ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[#FBBF24]/40 bg-[#FBBF24]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FDE68A]">
+                              <Clock className="h-2.5 w-2.5" aria-hidden="true" />
+                              Pending approval
+                            </span>
+                          ) : item.direction === "regressed" ? (
+                            <span className="rounded-full border border-[#F43F5E]/40 bg-[#F43F5E]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FDA4AF]">
+                              Dropped
+                            </span>
+                          ) : item.direction === "improved" ? (
+                            <span className="rounded-full border border-[#4ADE80]/40 bg-[#4ADE80]/15 px-2 py-0.5 text-[10px] font-semibold text-[#86EFAC]">
+                              Improved
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="text-[#7F91B5]">{item.previousStatus}</span>
+                          <ArrowRight className="h-3 w-3 text-[#64748B] shrink-0" aria-hidden="true" />
+                          <span className={`font-medium ${valueColor}`}>{item.updatedStatus}</span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })()}
         </div>
       )}
 

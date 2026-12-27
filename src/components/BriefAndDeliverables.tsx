@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, CheckSquare, Copy, Download, FileEdit, RotateCcw } from "lucide-react";
+import { Check, CheckSquare, Copy, Download, FileEdit, Printer, RotateCcw } from "lucide-react";
 import type { BriefField, DeliverableItem } from "../types.ts";
 
 interface BriefAndDeliverablesProps {
@@ -11,6 +11,7 @@ interface BriefAndDeliverablesProps {
   onBriefChange: (nextText: string) => void;
   onResetBrief: () => void;
   onToggleDeliverable: (id: string) => void;
+  onDownloadPdf?: () => string | void;
 }
 
 export function BriefAndDeliverables({
@@ -22,8 +23,20 @@ export function BriefAndDeliverables({
   onBriefChange,
   onResetBrief,
   onToggleDeliverable,
+  onDownloadPdf,
 }: BriefAndDeliverablesProps) {
   const [copied, setCopied] = useState(false);
+  const [pdfStatus, setPdfStatus] = useState<{ mode: "ok" | "fallback"; text: string } | null>(null);
+
+  const handlePdfClick = () => {
+    const result = onDownloadPdf ? onDownloadPdf() : undefined;
+    if (result) {
+      setPdfStatus({
+        mode: result.toLowerCase().includes("downloaded as an html") ? "fallback" : "ok",
+        text: result,
+      });
+    }
+  };
 
   const handleCopy = async () => {
     try {
@@ -109,8 +122,30 @@ export function BriefAndDeliverables({
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               Download .md
             </button>
+            <button
+              type="button"
+              onClick={handlePdfClick}
+              aria-label="Download brief as PDF"
+              className="cta-ghost inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+            >
+              <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+              Download PDF
+            </button>
           </div>
         </div>
+
+        {pdfStatus && (
+          <div
+            role="status"
+            className={`mb-4 rounded-xl border px-3.5 py-2.5 text-xs ${
+              pdfStatus.mode === "fallback"
+                ? "border-[#FBBF24]/40 bg-[#FBBF24]/12 text-[#FDE68A]"
+                : "border-[#38F2CF]/35 bg-[#38F2CF]/10 text-[#C8FFF4]"
+            }`}
+          >
+            {pdfStatus.text}
+          </div>
+        )}
 
         {/* Fixed fields snapshot */}
         <div className="mb-4 overflow-x-auto rounded-xl border border-white/10 bg-[#070E20]/80">

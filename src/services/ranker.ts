@@ -129,3 +129,31 @@ export function composeWhatsAppMessage(
 
   return [intro, "", ...lines, "", outro].join("\n");
 }
+
+export const MAX_WHATSAPP_URL_LENGTH = 2000;
+
+export interface WhatsAppShareLink {
+  url: string | null;
+  tooLong: boolean;
+  encodedLength: number;
+}
+
+/**
+ * Builds a safe https://wa.me/?text=... URL from the composed WhatsApp message.
+ * Uses the encoded URL length so Tamil/Hindi UTF-8 sequences are measured accurately.
+ */
+export function buildWhatsAppShareLink(
+  message: string,
+  hasQuestions: boolean,
+  maxLength: number = MAX_WHATSAPP_URL_LENGTH,
+): WhatsAppShareLink {
+  if (!hasQuestions) {
+    return { url: null, tooLong: false, encodedLength: 0 };
+  }
+  const url = `https://wa.me/?text=${encodeURIComponent(message)}`;
+  if (url.length > maxLength) {
+    return { url: null, tooLong: true, encodedLength: url.length };
+  }
+  return { url, tooLong: false, encodedLength: url.length };
+}
+

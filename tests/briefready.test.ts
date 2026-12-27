@@ -28,7 +28,18 @@ import {
   validateBackupPayload,
 } from "../src/services/projectsApi.ts";
 import { checkInput, detectProjectType } from "../src/services/projectType.ts";
+import {
+  buildWhatsAppShareLink,
+  composeWhatsAppMessage,
+  MAX_WHATSAPP_URL_LENGTH,
+} from "../src/services/ranker.ts";
+import {
+  buildPrintableBriefHtml,
+  buildPrintableFilename,
+  escapeHtml,
+} from "../src/services/printableBrief.ts";
 import { calculateReadiness } from "../src/services/readiness.ts";
+import { computeReplyComparison } from "../src/services/replyComparison.ts";
 import { runSelfChecks } from "../src/services/selfChecks.ts";
 import {
   isPointInjectionLike,
@@ -928,3 +939,255 @@ describe("9. Server Gemini quota protection (separate guest route caps + per-IP 
     }
   });
 });
+
+describe("10. WhatsApp share link & Before vs After reply comparison", () => {
+  it("builds encoded https://wa.me/?text= links and disables when there are no questions", () => {
+    const emptyShare = buildWhatsAppShareLink("Hi! All set.", false);
+    assert.equal(emptyShare.url, null);
+    assert.equal(emptyShare.tooLong, false);
+
+    const msg = composeWhatsAppMessage(
+      [
+        {
+          id: "q-budget",
+          checklistId: "budget",
+          label: "Budget",
+          weight: 5,
+          status: "missing",
+          question: "What is your budget? (வணக்கம் / नमस्ते)",
+          whyItMatters: "Helps scope the project.",
+          checklistOrder: 0,
+        },
+      ],
+      "friendly",
+      "top3",
+      "website",
+    );
+    const share = buildWhatsAppShareLink(msg, true);
+    assert.equal(share.tooLong, false);
+    assert.ok(share.url?.startsWith("https://wa.me/?text="));
+    const decoded = decodeURIComponent(share.url!.replace("https://wa.me/?text=", ""));
+    assert.equal(decoded, msg);
+  });
+
+  it("flags messages whose encoded WhatsApp URL exceeds the safe length limit (including Tamil/Hindi)", () => {
+    const longEnglish = "Please confirm item details. ".repeat(120);
+    const longEnglishShare = buildWhatsAppShareLink(longEnglish, true);
+    assert.equal(longEnglishShare.url, null);
+    assert.equal(longEnglishShare.tooLong, true);
+    assert.ok(longEnglishShare.encodedLength > MAX_WHATSAPP_URL_LENGTH);
+
+    // Non-ASCII UTF-8 characters expand up to 9 chars each once percent-encoded
+    const longTamil = "பட்ஜெட் விவரங்களை உறுதிப்படுத்தவும். ".repeat(15);
+    const tamilShare = buildWhatsAppShareLink(longTamil, true);
+    assert.equal(tamilShare.tooLong, true);
+    assert.equal(tamilShare.url, null);
+  });
+
+  it("computes honest before-vs-after deltas for both improvements and regressions", () => {
+    // 1. Improvement case: bakery sample gains confirmed budget + pickup
+    const bakery = SAMPLE_REQUESTS.find((s) => s.id === "bakery")!;
+    const beforeImprove = runFallbackAnalysis(
+      bakery.text,
+      "Test baseline",
+      [],
+      performance.now(),
+      "website",
+    );
+    const afterImprove = applyReplyExtraction(
+      beforeImprove,
+      "Budget is around 15,000 rupees and store pickup is enough.",
+      {
+        decisions: [
+          {
+            checklistId: "budget",
+            subField: "budget",
+            value: "Around 15,000 rupees",
+            state: "confirmed",
+            quote: "around 15,000 rupees",
+          },
+          {
+            checklistId: "order_fulfilment_payment",
+            subField: "order_fulfilment",
+            value: "Store pickup",
+            state: "confirmed",
+            quote: "store pickup is enough",
+          },
+        ],
+      },
+      1,
+    );
+    const imp = computeReplyComparison(beforeImprove, afterImprove);
+    assert.equal(imp.replyNumber, 1);
+    assert.ok(imp.readiness.delta > 0, "Expected readiness to improve");
+    assert.ok(imp.confirmedItems.delta > 0, "Expected confirmed count to rise");
+    assert.ok(imp.missingItems.delta < 0, "Expected missing count to fall");
+    assert.equal(imp.hasRegression, false);
+
+    // 2. Regression case: confirmed "No online payments needed" is contradicted by Reply 2
+    const initialDrop = runFallbackAnalysis(
+      "Need a bakery website. Budget is Rs 20,000. No online payments needed.",
+      "Test baseline",
+      [],
+      performance.now(),
+      "website",
+    );
+    const beforeDrop = applyReplyExtraction(
+      initialDrop,
+      "Confirming: no online payments needed.",
+      {
+        decisions: [
+          {
+            checklistId: "order_fulfilment_payment",
+            subField: "online_payment",
+            value: "Not required",
+            state: "not_required",
+            quote: "no online payments needed",
+          },
+        ],
+      },
+      1,
+    );
+    assert.equal(
+      beforeDrop.decisions.find((d) => d.checklistId === "order_fulfilment_payment")?.state,
+      "confirmed",
+    );
+    const afterDrop = applyReplyExtraction(
+      beforeDrop,
+      "Actually customers should pay by UPI on the site.",
+      {
+        decisions: [
+          {
+            checklistId: "order_fulfilment_payment",
+            subField: "online_payment",
+            value: "UPI on the site",
+            state: "confirmed",
+            quote: "pay by UPI on the site",
+          },
+        ],
+      },
+      1,
+    );
+    const drop = computeReplyComparison(beforeDrop, afterDrop);
+    assert.ok(drop.unresolvedConflicts.delta > 0, "Expected new unresolved conflict");
+    assert.ok(drop.readiness.delta < 0, "Expected readiness drop to be reported honestly");
+    assert.ok(drop.confirmedItems.delta < 0, "Expected confirmed count drop to be reported honestly");
+    assert.equal(drop.hasRegression, true);
+    assert.ok(drop.items.some((item) => item.kind === "new_conflict" && item.direction === "regressed"));
+  });
+
+  it("marks changed decisions waiting for approval as pending in the comparison card", () => {
+    const base = runFallbackAnalysis(
+      "Need a website with budget Rs 20,000.",
+      "Test baseline",
+      [],
+      performance.now(),
+      "website",
+    );
+    // Confirm budget first via Reply 1
+    const withBudget = applyReplyExtraction(
+      base,
+      "Our budget is Rs 20,000.",
+      {
+        decisions: [
+          {
+            checklistId: "budget",
+            subField: "budget",
+            value: "Rs 20,000",
+            state: "confirmed",
+            quote: "budget is Rs 20,000",
+          },
+        ],
+      },
+      1,
+    );
+    // Reply 2 proposes a DIFFERENT budget -> creates changed_decision awaiting human approval
+    const withPendingChange = applyReplyExtraction(
+      withBudget,
+      "Actually let us reduce the budget to Rs 12,000.",
+      {
+        decisions: [
+          {
+            checklistId: "budget",
+            subField: "budget",
+            value: "Rs 12,000",
+            state: "confirmed",
+            quote: "budget to Rs 12,000",
+          },
+        ],
+      },
+      1,
+    );
+
+    const cmp = computeReplyComparison(withBudget, withPendingChange);
+    assert.equal(cmp.replyNumber, 2);
+    assert.ok(cmp.pendingChangedDecisions >= 1, "Expected pending changed decision count >= 1");
+    const pendingItem = cmp.items.find((item) => item.kind === "pending_approval");
+    assert.ok(pendingItem, "Expected changed decision to appear as pending_approval");
+    assert.ok(pendingItem.updatedStatus.toLowerCase().includes("pending approval"));
+  });
+
+  it("escapes all client text in printable brief HTML while keeping Tamil/Hindi text and edits", () => {
+    assert.equal(
+      escapeHtml(`<script>alert("xss")</script> & 'test'`),
+      "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt; &amp; &#39;test&#39;",
+    );
+
+    const base = runFallbackAnalysis(
+      "Need a bakery website. <img src=x onerror=alert(1)> வணக்கம் नमस्ते",
+      "Test baseline",
+      [],
+      performance.now(),
+      "website",
+    );
+    const maliciousState: AgentState = {
+      ...base,
+      projectName: `<b>Baker's</b> "Shop" & <script>evil()</script>`,
+      briefEdited: true,
+      briefText: `${base.briefText}\nEdited note: <script>alert("edited")</script> வணக்கம் தமிழ் नमस्ते हिन्दी`,
+      briefFields: [
+        { key: "budget", label: "Budget", value: "To be confirmed", isConfirmed: false },
+        { key: "pages", label: "Pages", value: `<svg onload=alert(1)> Home`, isConfirmed: true },
+      ],
+      issues: [
+        {
+          id: "iss-xss",
+          type: "contradiction",
+          severity: "blocking",
+          origin: "deterministic",
+          involvedDecisionIds: ["pages"],
+          evidenceQuotes: [
+            {
+              quote: `<script>alert("q")</script>`,
+              sourceType: "request",
+              sourceId: "request",
+              sourceLabel: `Req <b>1</b>`,
+              decisionId: "pages",
+            },
+          ],
+          plainLanguageExplanation: `Conflict with <script>bad()</script>`,
+          whyItMatters: "Matters",
+          clarificationQuestion: `Which <i>option</i>?`,
+          status: "open",
+          timestamp: 1,
+        },
+      ],
+    };
+
+    const html = buildPrintableBriefHtml(maliciousState, "December 26, 2026");
+    assert.ok(!html.includes("<script>alert("), "Unescaped script tag in output");
+    assert.ok(!html.includes("<script>evil("), "Unescaped project name script in output");
+    assert.ok(!html.includes("<script>bad("), "Unescaped issue script in output");
+    assert.ok(!html.includes("<img src=x"), "Unescaped img tag in output");
+    assert.ok(!html.includes("<svg onload="), "Unescaped svg tag in output");
+    assert.ok(html.includes("&lt;script&gt;alert(&quot;edited&quot;)&lt;/script&gt;"));
+    assert.ok(html.includes("வணக்கம்") && html.includes("தமிழ்"));
+    assert.ok(html.includes("नमस्ते") && html.includes("हिन्दी"));
+    assert.ok(html.includes("Includes Edits"));
+    assert.ok(html.includes("To be confirmed"));
+    assert.ok(html.includes("Noto Sans Tamil") && html.includes("Noto Sans Devanagari"));
+    assert.ok(buildPrintableFilename(maliciousState).endsWith(".html"));
+    assert.ok(!buildPrintableFilename(maliciousState).includes("<"));
+  });
+});
+
