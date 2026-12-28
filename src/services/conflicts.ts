@@ -14,7 +14,7 @@ import type {
   SubFieldState,
 } from "../types.ts";
 
-function splitSourceSentences(text: string): string[] {
+export function splitSourceSentences(text: string): string[] {
   return text
     .split(/(?<=[.!?।])\s+|\n+/)
     .map((s) => s.trim())
@@ -79,13 +79,13 @@ function findAllMatchingSentences(
   return out;
 }
 
-interface ParsedBudget {
+export interface ParsedBudget {
   value: number;
   currency: string;
   raw: string;
 }
 
-function parseSingleBudgetFromSentence(sentence: string): ParsedBudget | null {
+export function parseSingleBudgetFromSentence(sentence: string): ParsedBudget | null {
   // Skip explicit budget ranges like "₹15,000 to ₹25,000", "between 10k and 20k", "Rs 20k-30k".
   const isRange =
     /\bbetween\s+(?:₹|rs\.?|inr|\$|usd|€|£)?\s*\d[\d,]*(?:\.\d+)?\s*(?:k|lakhs?|lacs?|crores?|rupees?|dollars?|euros?|pounds?)?\s+and\s+(?:₹|rs\.?|inr|\$|usd|€|£)?\s*\d/i.test(
@@ -112,7 +112,7 @@ function parseSingleBudgetFromSentence(sentence: string): ParsedBudget | null {
   if (!hasBudgetCue) return null;
 
   const amountRegex =
-    /(?:(₹|rs\.?|inr|\$|usd|€|eur|£|gbp)\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?|\b(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?\s*(rupees?|inr|dollars?|usd|euros?|eur|pounds?|gbp)\b|\bbudget\b[^.!?\n\d]{0,25}(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?)/i;
+    /(?:(₹|rs\.?|inr|\$|usd|€|eur|£|gbp)\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?|\b(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?\s*(rupees?|inr|dollars?|usd|euros?|eur|pounds?|gbp)\b|\b(?:budget|afford|spend|up\s+to|limit|cap|max(?:imum)?)\b[^.!?\n\d]{0,25}(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?)/i;
   const m = sentence.match(amountRegex);
   if (!m) return null;
 
@@ -151,14 +151,14 @@ const MONTH_MAP: Record<string, number> = {
   dec: 12, december: 12,
 };
 
-interface ParsedDeadlineDate {
+export interface ParsedDeadlineDate {
   month: number;
   day: number;
   year?: number;
   raw: string;
 }
 
-function parseDeadlineDateFromSentence(sentence: string): ParsedDeadlineDate | null {
+export function parseDeadlineDateFromSentence(sentence: string): ParsedDeadlineDate | null {
   // Compatible case: a later phase-2 / v2 / second-phase date MUST NOT be flagged as contradicting launch.
   if (
     /\b(?:phase\s*2|phase\s*two|v2|version\s*2|second\s+phase|next\s+phase|later\s+phase|follow[\s-]?up|after\s+launch|post[\s-]?launch|since\s+\d{4}|established|founded|booked\s+for\s+\d+\s+years?)\b/i.test(
@@ -233,7 +233,7 @@ function datesConflict(a: ParsedDeadlineDate, b: ParsedDeadlineDate): boolean {
 }
 
 const NO_LOGIN_REGEX =
-  /\b(?:no\s+(?:user\s+|customer\s+|member\s+)?(?:logins?|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?|(?:don'?t|do\s+not)\s+(?:need|want|require)\s+(?:any\s+)?(?:user\s+|customer\s+|member\s+)?(?:logins?|accounts?|sign[\s-]?in)|without\s+(?:any\s+)?(?:user\s+|customer\s+|member\s+)?(?:logins?|accounts?|sign[\s-]?in|authentication)|(?:login|sign[\s-]?in|accounts?)\s+(?:is|are)\s+not\s+(?:needed|required))\b/i;
+  /\b(?:no\s+(?:user\s+|customer\s+|member\s+)?(?:logins?|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?|(?:don'?t|do\s+not)\s+(?:need|want|require)\s+(?:any\s+)?(?:user\s+|customer\s+|member\s+)?(?:logins?|accounts?|sign[\s-]?in)|without\s+(?:any\s+)?(?:user\s+|customer\s+|member\s+)?(?:logins?|accounts?|sign[\s-]?in|authentication)|(?:login|sign[\s-]?in|accounts?)\s+(?:is|are)\s+not\s+(?:needed|required)|(?:koi\s+)?(?:login|logins?|sign[\s-]?in|accounts?)\s+nahi(?:\s+chahiye)?)\b/i;
 
 const VISITOR_NO_LOGIN_ADMIN_ONLY_REGEX =
   /\bno\s+(?:login|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?\s+for\s+(?:visitors?|guests?|public|browsers?|readers?|customers?)\b/i;
@@ -242,19 +242,19 @@ const ADMIN_LOGIN_ONLY_REGEX =
   /\b(?:only\s+(?:an?\s+)?(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in|panel|portal)|(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in)\s+only)\b/i;
 
 const MEMBER_LOGIN_REGEX =
-  /\b(?:members?[\s-]only(?:\s+access|\s+area|\s+pages?)?|require\s+(?:users?\s+|members?\s+|customers?\s+)?(?:to\s+)?(?:log\s?in|sign\s?in)|mandatory\s+login|(?:each|every|all)\s+(?:user|customer|member|visitor|client|buyer)s?\s+(?:should|must|will|needs?\s+to|can|has\s+to)\s+(?:have\s+|create\s+|register\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|(?<!no\s)(?<!without\s)(?:users?|members?|customers?|buyers?)\s+(?:(?:must|should|needs?\s+to|have\s+to|has\s+to|will|can)\s+)?(?:sign\s?in|log\s?in|sign\s?up|create\s+(?:an?\s+)?accounts?|have\s+(?:an?\s+)?accounts?)|own\s+account\s+and\s+password|(?:user|customer|member)\s+accounts?\s+(?:with|and)\s+(?:passwords?|logins?|sign[\s-]?in)|create\s+(?:an?\s+)?accounts?|user\s+profiles?|sign\s?up\s+and\s+(?:log|sign)\s?in|accounts?\s+with\s+passwords?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync)\b/i;
+  /\b(?:members?[\s-]only(?:\s+access|\s+area|\s+pages?)?|require\s+(?:users?\s+|members?\s+|customers?\s+)?(?:to\s+)?(?:log\s?in|sign\s?in)|mandatory\s+login|(?:each|every|all)\s+(?:user|customer|member|visitor|client|buyer)s?\s+(?:should|must|will|needs?\s+to|can|has\s+to)\s+(?:have\s+|create\s+|register\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|(?<!no\s)(?<!without\s)(?:users?|members?|customers?|buyers?)\s+(?:(?:must|should|needs?\s+to|have\s+to|has\s+to|will|can|ko)\s+)?(?:sign\s?in|log\s?in|sign\s?up|create\s+(?:an?\s+)?accounts?|have\s+(?:an?\s+)?accounts?)|own\s+account\s+and\s+password|(?:user|customer|member)\s+accounts?\s+(?:with|and)\s+(?:passwords?|logins?|sign[\s-]?in)|create\s+(?:an?\s+)?accounts?|user\s+profiles?|sign\s?up\s+and\s+(?:log|sign)\s?in|accounts?\s+with\s+passwords?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync)\b/i;
 
 const NO_COD_REGEX =
-  /\b(?:no|without|don'?t\s+(?:need|want|offer|accept|allow|support)|do\s+not\s+(?:need|want|offer|accept|allow|support)|disable|remove)\s+(?:any\s+)?(?:cash[\s-]on[\s-]delivery|cod)\b|\b(?:cash[\s-]on[\s-]delivery|cod)\s+(?:is\s+|are\s+)?(?:not\s+(?:allowed|accepted|offered|available|supported|needed|required))\b/i;
+  /\b(?:no|without|don'?t\s+(?:need|want|offer|accept|allow|support)|do\s+not\s+(?:need|want|offer|accept|allow|support)|disable|remove)\s+(?:any\s+)?(?:cash[\s-]on[\s-]delivery|cod)\b|\b(?:cash[\s-]on[\s-]delivery|cod)\s+(?:is\s+|are\s+)?(?:not\s+(?:allowed|accepted|offered|available|supported|needed|required))|\b(?:cash[\s-]on[\s-]delivery|cod)\s+nahi(?:\s+(?:chahiye|lena|rakhna|hona))?\b/i;
 
 const YES_COD_REGEX =
-  /(?<!n't\s)(?<!not\s)(?<!no\s)(?<!without\s)\b(?:(?:allow|accept|offer|enable|include|need|want|support|require|provide)\s+(?:cash[\s-]on[\s-]delivery|cod)|(?:cash[\s-]on[\s-]delivery|cod)\s+(?:is\s+|are\s+)?(?:required|mandatory|needed|must\s+be\s+available|should\s+be\s+(?:available|offered|allowed|enabled))|(?:customers?|buyers?|users?)\s+(?:must|should|can|need\s+to)\s+(?:pay\s+)?(?:via\s+|by\s+|with\s+)?(?:cash[\s-]on[\s-]delivery|cod))\b/i;
+  /(?<!n't\s)(?<!not\s)(?<!no\s)(?<!without\s)\b(?:(?:allow|accept|offer|enable|include|need|want|support|require|provide)\s+(?:cash[\s-]on[\s-]delivery|cod)|(?:cash[\s-]on[\s-]delivery|cod)\s+(?:is\s+|are\s+)?(?:required|mandatory|needed|must\s+be\s+available|should\s+be\s+(?:available|offered|allowed|enabled)|available\s+hona\s+chahiye|hona\s+chahiye|chahiye)|(?:customers?|buyers?|users?)\s+(?:must|should|can|need\s+to)\s+(?:pay\s+)?(?:via\s+|by\s+|with\s+)?(?:cash[\s-]on[\s-]delivery|cod))\b/i;
 
 const NO_RETURNS_REGEX =
-  /\b(?:no\s+returns?(?:\s+(?:policy|allowed|accepted))?|no\s+refunds?\s+or\s+returns?|returns?\s+(?:are\s+)?not\s+(?:allowed|accepted|permitted|available)|(?:don'?t|do\s+not)\s+(?:allow|accept|offer)\s+(?:any\s+)?returns?|non[\s-]?returnable|all\s+sales\s+(?:are\s+)?final|without\s+(?:any\s+)?returns?)\b/i;
+  /\b(?:no\s+returns?(?:\s+(?:policy|allowed|accepted))?|no\s+refunds?\s+or\s+returns?|returns?\s+(?:are\s+)?not\s+(?:allowed|accepted|permitted|available)|(?:don'?t|do\s+not)\s+(?:allow|accept|offer)\s+(?:any\s+)?returns?|non[\s-]?returnable|all\s+sales\s+(?:are\s+)?final|without\s+(?:any\s+)?returns?|returns?\s+nahi(?:\s+(?:hoga|honge|milega|chahiye|allowed))?)\b/i;
 
 const YES_RETURNS_DAYS_REGEX =
-  /(?<!n't\s)(?<!not\s)(?<!no\s)\b(?:(?:returns?|refunds?)\s+(?:are\s+)?(?:allowed|accepted|available|possible|permitted)\s+(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:allow|accept|offer|support)\s+(?:easy\s+|free\s+)?returns?\s+(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:can|may|should\s+be\s+able\s+to)\s+return\s+[^.!?\n]{0,30}(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:easy|free|\d+[\s-]?days?)\s+returns?(?:\s+policy)?|\breturn\s+(?:policy\s+)?(?:of\s+|within\s+)\d+\s*(?:days?|weeks?))\b/i;
+  /(?<!n't\s)(?<!not\s)(?<!no\s)\b(?:(?:returns?|refunds?)\s+(?:are\s+)?(?:allowed|accepted|available|possible|permitted)\s+(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:allow|accept|offer|support)\s+(?:easy\s+|free\s+)?returns?\s+(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:can|may|should\s+be\s+able\s+to)\s+return\s+[^.!?\n]{0,30}(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:easy|free|\d+[\s-]?days?)\s+returns?(?:\s+policy)?|\breturn\s+(?:policy\s+)?(?:of\s+|within\s+)\d+\s*(?:days?|weeks?)|\d+\s*(?:days?|din|weeks?)\s+ke\s+andar\s+returns?(?:\s+(?:allowed|hoga|milega|hai))?)\b/i;
 
 function findSnippetQuote(
   sources: QuoteSource[],
@@ -462,7 +462,7 @@ export function detectDeterministicIssues(
     );
     const multiPageQ = findSnippetQuote(
       sources,
-      /\b(?:separate|different|multiple|individual|dedicated|several|distinct)\s+(?:[a-z,\s]{0,40}\s+)?pages?\b|\bmulti[\s-]?page(?:\s+website|\s+site)?\b|\b(?:home|about|menu|contact|shop|blog|careers|gallery|services|pricing|faq|portfolio)\s+page\s*(?:,|and|&)\s*(?:[a-z,\s]{0,25}\s*)?(?:home|about|menu|contact|shop|blog|careers|gallery|services|pricing|faq|portfolio)\s+page\b|\bown\s+pages?\b/i,
+      /\b(?:separate|different|multiple|individual|dedicated|several|distinct|alag(?:[\s-]alag)?)\s+(?:[a-z,\s]{0,40}\s+)?pages?\b|\bmulti[\s-]?page(?:\s+website|\s+site)?\b|\b(?:home|about|menu|contact|shop|blog|careers|gallery|services|pricing|faq|portfolio)\s+page\s*(?:,|and|&)\s*(?:[a-z,\s]{0,25}\s*)?(?:home|about|menu|contact|shop|blog|careers|gallery|services|pricing|faq|portfolio)\s+page\b|\bown\s+pages?\b/i,
       "pages",
     );
     const { names: pageNames } = collectPageNames(points);
@@ -681,22 +681,22 @@ export function detectDeterministicIssues(
   if (category === "mobile_app") {
     const androidOnlyQ = findSnippetQuote(
       sources,
-      /\b(?:android[\s-]only|only\s+(?:on|for)\s+android|(?<!not\s)only\s+android(?!\s+(?:and|or)\b)|exclusively\s+(?:on|for)\s+android|just\s+(?:on|for)\s+android)\b/i,
+      /\b(?:android[\s-]only|only\s+(?:on|for)\s+android|(?<!not\s)only\s+android(?!\s+(?:and|or)\b)|exclusively\s+(?:on|for)\s+android|just\s+(?:on|for)\s+android|sirf\s+android)\b/i,
       "target_platforms",
     );
     const iosConflictQ = findSnippetQuote(
       sources,
-      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone|ipad)|(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?(?:ios|iphone|ipad)|(?:works?|runs?)\s+on\s+(?:ios|iphone|ipad)|support\s+(?:for\s+)?(?:ios|iphone|ipad)|on\s+(?:an?\s+)?(?:ios|iphone|ipad)\s+(?:too|as\s+well)|also\s+(?:need|want)\s+(?:it\s+)?(?:on|for)\s+(?:ios|iphone|ipad))\b/i,
+      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone|ipad)|(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?(?:ios|iphone|ipad)|(?:works?|runs?)\s+on\s+(?:ios|iphone|ipad)|support\s+(?:for\s+)?(?:ios|iphone|ipad)|on\s+(?:an?\s+)?(?:ios|iphone|ipad)\s+(?:too|as\s+well)|also\s+(?:need|want)\s+(?:it\s+)?(?:on|for)\s+(?:ios|iphone|ipad)|(?:ios|iphone|ipad)\s+(?:par|pe)\s+bhi\s+chal(?:na|ega|e)?|(?:ios|iphone|ipad)\s+bhi\s+chahiye)\b/i,
       "target_platforms",
     );
     const iosOnlyQ = findSnippetQuote(
       sources,
-      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone)|exclusively\s+(?:on|for)\s+(?:ios|iphone))\b/i,
+      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone)|exclusively\s+(?:on|for)\s+(?:ios|iphone)|sirf\s+(?:ios|iphone))\b/i,
       "target_platforms",
     );
     const androidConflictQ = findSnippetQuote(
       sources,
-      /\b(?:(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?android|(?:works?|runs?)\s+on\s+android|support\s+(?:for\s+)?android|on\s+android\s+(?:too|as\s+well)|also\s+(?:need|want)\s+(?:it\s+)?(?:on|for)\s+android)\b/i,
+      /\b(?:(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?android|(?:works?|runs?)\s+on\s+android|support\s+(?:for\s+)?android|on\s+android\s+(?:too|as\s+well)|also\s+(?:need|want)\s+(?:it\s+)?(?:on|for)\s+android|android\s+(?:par|pe)\s+bhi\s+chal(?:na|ega|e)?|android\s+bhi\s+chahiye)\b/i,
       "target_platforms",
     );
     const isDeferredIosPhase =

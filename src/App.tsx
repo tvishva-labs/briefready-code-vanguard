@@ -5,6 +5,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock,
+  Download,
   Loader2,
   Save,
   ShieldCheck,
@@ -65,6 +66,7 @@ import {
   updateFromReply,
 } from "./services/orchestrator.ts";
 import {
+  buildBackupPayload,
   claimGuestProjects,
   computeProjectStateSignature,
   createSavedProject,
@@ -121,6 +123,8 @@ export default function App() {
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const [pulseKey, setPulseKey] = useState(0);
   const [hoveredGroup, setHoveredGroup] = useState<"confirmed" | "unclear" | "missing" | null>(null);
+  const [mobileResultTab, setMobileResultTab] = useState<"questions" | "requirements" | "conflicts" | "brief">("questions");
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
 
   // Phase 3: Persistent project memory state (never saves until user clicks Save Project)
   const [savedProjects, setSavedProjects] = useState<SavedProjectSummary[]>([]);
@@ -308,6 +312,7 @@ export default function App() {
   }, []);
 
   const handleSelectPoint = useCallback((pointId: string) => {
+    setMobileResultTab("requirements");
     setSelectedPointId(pointId);
     setPulseKey((k) => k + 1);
   }, []);
@@ -330,7 +335,6 @@ export default function App() {
   );
 
   const isAnalyseBlocked =
-    !requestText.trim() ||
     isAnalysing ||
     cooldownRemaining > 0 ||
     Boolean(rateLimitInfo && rateLimitInfo.remaining > 0);
@@ -345,7 +349,17 @@ export default function App() {
     overrideCategory?: ProjectCategory,
     overrideSimulateFailure?: boolean,
   ) => {
-    if (!textToRun.trim() || inFlightRef.current || isAnalysing) return;
+    if (inFlightRef.current || isAnalysing) return;
+    if (!textToRun.trim()) {
+      setAnalysisError("Please paste or type a client request before analysing.");
+      return;
+    }
+    if (textToRun.length > MAX_REQUEST_CHARS) {
+      setAnalysisError(
+        `This request is ${textToRun.length.toLocaleString()} characters (limit is ${MAX_REQUEST_CHARS.toLocaleString()}). Your full text is kept — shorten it slightly and retry.`,
+      );
+      return;
+    }
     if (!overrideCategory && cooldownRemaining > 0) return;
     if (rateLimitInfo && rateLimitInfo.remaining > 0) return;
 
@@ -364,6 +378,7 @@ export default function App() {
     setReplyError(undefined);
     setReplyComparison(null);
     setSelectedPointId(null);
+    setMobileResultTab("questions");
 
     const callsBefore = getAiCallCount();
     try {
@@ -414,6 +429,7 @@ export default function App() {
     setReplyError(undefined);
     setReplyComparison(null);
     setSelectedPointId(null);
+    setMobileResultTab("questions");
 
     try {
       const result = await runAnalysisFromSavedExtraction(
@@ -546,6 +562,7 @@ export default function App() {
       lastSavedSigRef.current = computeProjectStateSignature(restored);
       lastSavedHistCountRef.current = (restored.historyEvents ?? []).length;
       setSaveStatus("saved");
+      setMobileResultTab("questions");
       setActiveTab("analyse");
     } catch (err) {
       setProjectsError(err instanceof Error ? err.message : "Failed to open project.");
@@ -636,6 +653,7 @@ export default function App() {
     setReplyComparison(null);
     setSelectedPointId(null);
     setHoveredGroup(null);
+    setMobileResultTab("questions");
     setPulseKey(0);
     setIsAnalysing(false);
     setAnalysisError(undefined);
@@ -794,8 +812,42 @@ export default function App() {
     });
   };
 
+  const handleDownloadActiveBackup = useCallback(async () => {
+    if (!agentState?.projectId || downloadingBackup) return;
+    setDownloadingBackup(true);
+    try {
+      const history = await fetchProjectHistory(agentState.projectId).catch(
+        () => agentState.historyEvents ?? [],
+      );
+      const summary: SavedProjectSummary = {
+        id: agentState.projectId,
+        name: agentState.projectName || "BriefReady Project",
+        category: agentState.category ?? "website",
+        readiness: agentState.readiness.score,
+        schemaVersion: 1,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const payload = buildBackupPayload([{ summary, state: agentState, history }]);
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `briefready-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } finally {
+      setDownloadingBackup(false);
+    }
+  }, [agentState, downloadingBackup]);
+
   const handleJumpToReply = useCallback(() => {
-    replySectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setMobileResultTab("questions");
+    window.requestAnimationFrame(() => {
+      replySectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
   }, []);
 
   const handleUpdateDecisionReview = (checklistId: ChecklistId, status: ReviewStatus) => {
@@ -1061,10 +1113,12 @@ export default function App() {
                       <textarea
                         id="client-request-textarea"
                         value={requestText}
-                        onChange={(e) => setRequestText(e.target.value.slice(0, MAX_REQUEST_CHARS))}
+                        onChange={(e) => {
+                          setRequestText(e.target.value);
+                          if (analysisError) setAnalysisError(undefined);
+                        }}
                         placeholder="Paste the client's message here (e.g. I own a bakery and need a modern website...)"
                         rows={5}
-                        maxLength={MAX_REQUEST_CHARS}
                         className="relative z-0 w-full bg-transparent p-4 text-sm font-light leading-relaxed text-white placeholder:text-[#6B7DA3] focus:outline-none"
                       />
                     </div>
@@ -1084,8 +1138,14 @@ export default function App() {
 
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-                        <span className="text-xs text-[#94A8CE] tabular-nums">
-                          {requestText.length} / {MAX_REQUEST_CHARS} characters
+                        <span
+                          className={`text-xs tabular-nums ${
+                            requestText.length > MAX_REQUEST_CHARS
+                              ? "text-[#FB7185] font-semibold"
+                              : "text-[#94A8CE]"
+                          }`}
+                        >
+                          {requestText.length.toLocaleString()} / {MAX_REQUEST_CHARS.toLocaleString()} characters
                         </span>
                       </div>
 
@@ -1541,6 +1601,24 @@ export default function App() {
                       );
                     })()}
                   </div>
+                  {agentState.projectId && (
+                    <div className="w-full border-t border-white/10 pt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#94A8CE]">
+                      <span>Server storage may reset on redeploy — keep a JSON backup of your saved work.</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadActiveBackup()}
+                        disabled={downloadingBackup}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#00F5D4]/40 bg-[#00F5D4]/10 px-3 py-1 text-xs font-medium text-[#CCFBF1] hover:border-[#00F5D4]/70 hover:bg-[#00F5D4]/20 disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {downloadingBackup ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5 text-[#00F5D4]" aria-hidden="true" />
+                        )}
+                        Download backup
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1593,10 +1671,68 @@ export default function App() {
                 );
               })()}
 
+              {/* Mobile (<640px) four-tab navigation keeping all panels mounted so edits/approvals persist */}
+              {!isAnalysing && agentState?.status === "complete" && (() => {
+                const openConflictsCount = (agentState.issues ?? []).filter(
+                  (i) => i.status === "open" && i.type === "contradiction",
+                ).length;
+                const tabs: Array<{
+                  id: "questions" | "requirements" | "conflicts" | "brief";
+                  label: string;
+                  count?: number;
+                }> = [
+                  { id: "questions", label: "Questions", count: agentState.questions.length },
+                  { id: "requirements", label: "Requirements", count: agentState.decisions.length },
+                  { id: "conflicts", label: "Conflicts", count: openConflictsCount },
+                  { id: "brief", label: "Brief" },
+                ];
+                return (
+                  <div
+                    role="tablist"
+                    aria-label="Mobile analysis result tabs"
+                    className="sm:hidden grid grid-cols-4 gap-1.5"
+                  >
+                    {tabs.map((tab) => {
+                      const active = mobileResultTab === tab.id;
+                      const isAlertConflict = tab.id === "conflicts" && openConflictsCount > 0;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setMobileResultTab(tab.id)}
+                          className={`rounded-xl border px-1.5 py-2 text-[11px] font-semibold transition-colors flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                            active
+                              ? "border-[#00F5D4]/70 bg-[#00F5D4]/15 text-[#CCFBF1]"
+                              : "border-white/10 bg-[#050C1E]/80 text-[#94A8CE]"
+                          }`}
+                        >
+                          <span>{tab.label}</span>
+                          {typeof tab.count === "number" && (
+                            <span
+                              className={`text-[10px] tabular-nums ${
+                                isAlertConflict
+                                  ? "text-[#FB7185]"
+                                  : active
+                                    ? "text-[#00F5D4]"
+                                    : "text-[#6B7DA3]"
+                              }`}
+                            >
+                              {tab.count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
               {/* Full two-column workspace after analysis */}
               {!isAnalysing && agentState?.status === "complete" && (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                  <div className="lg:col-span-5">
+                  <div className={`lg:col-span-5 ${mobileResultTab === "requirements" ? "block" : "hidden sm:block"}`}>
                     <OriginalRequestPanel
                       originalText={agentState.originalText}
                       points={agentState.points}
@@ -1608,56 +1744,73 @@ export default function App() {
                     />
                   </div>
 
-                  <div className="lg:col-span-7 space-y-6">
-                    <ReadinessCard state={agentState} />
+                  <div className="lg:col-span-7 flex flex-col gap-6">
+                    <div className={mobileResultTab === "requirements" ? "block" : "hidden sm:block"}>
+                      <ReadinessCard state={agentState} />
+                    </div>
 
-                    <PointCardsSection
-                      points={agentState.points}
-                      decisions={agentState.decisions}
-                      issues={agentState.issues}
-                      originalText={agentState.originalText}
-                      replies={agentState.replies}
-                      selectedPointId={selectedPointId}
-                      onSelectPoint={handleSelectPoint}
-                      onUpdatePointReview={handleUpdatePointReview}
-                      onEditPointText={handleEditPointText}
-                      onResolveUnclear={handleResolveUnclear}
-                      onJumpToReply={handleJumpToReply}
-                      onUpdateDecisionReview={handleUpdateDecisionReview}
-                      onEditDecisionNote={handleEditDecisionNote}
-                      onHoverGroup={setHoveredGroup}
-                    />
+                    <div className={mobileResultTab === "requirements" ? "block" : "hidden sm:block"}>
+                      <PointCardsSection
+                        points={agentState.points}
+                        decisions={agentState.decisions}
+                        issues={agentState.issues}
+                        originalText={agentState.originalText}
+                        replies={agentState.replies}
+                        selectedPointId={selectedPointId}
+                        onSelectPoint={handleSelectPoint}
+                        onUpdatePointReview={handleUpdatePointReview}
+                        onEditPointText={handleEditPointText}
+                        onResolveUnclear={handleResolveUnclear}
+                        onJumpToReply={handleJumpToReply}
+                        onUpdateDecisionReview={handleUpdateDecisionReview}
+                        onEditDecisionNote={handleEditDecisionNote}
+                        onHoverGroup={setHoveredGroup}
+                      />
+                    </div>
 
-                    <AssumptionGuardPanel assumptions={agentState.assumptions} />
+                    <div className={mobileResultTab === "requirements" ? "block" : "hidden sm:block"}>
+                      <AssumptionGuardPanel assumptions={agentState.assumptions} />
+                    </div>
 
-                    <AgentStepsPanel
-                      steps={agentState.steps}
-                      totalElapsedMs={agentState.totalElapsedMs}
-                    />
+                    <div className={mobileResultTab === "requirements" ? "block" : "hidden sm:block"}>
+                      <AgentStepsPanel
+                        steps={agentState.steps}
+                        totalElapsedMs={agentState.totalElapsedMs}
+                      />
+                    </div>
 
-                    <BriefAndDeliverables
-                      briefText={agentState.briefText}
-                      briefEdited={agentState.briefEdited}
-                      briefFields={agentState.briefFields}
-                      changedFieldKeys={agentState.changedFieldKeys}
-                      deliverables={agentState.deliverables}
-                      onBriefChange={handleBriefChange}
-                      onResetBrief={handleResetBrief}
-                      onToggleDeliverable={handleToggleDeliverable}
-                      onDownloadPdf={handleDownloadPdf}
-                    />
+                    <div className={mobileResultTab === "brief" ? "block" : "hidden sm:block"}>
+                      <BriefAndDeliverables
+                        briefText={agentState.briefText}
+                        briefEdited={agentState.briefEdited}
+                        briefFields={agentState.briefFields}
+                        changedFieldKeys={agentState.changedFieldKeys}
+                        deliverables={agentState.deliverables}
+                        onBriefChange={handleBriefChange}
+                        onResetBrief={handleResetBrief}
+                        onToggleDeliverable={handleToggleDeliverable}
+                        onDownloadPdf={handleDownloadPdf}
+                      />
+                    </div>
 
-                    <ConflictsPanel
-                      issues={agentState.issues ?? []}
-                      onResolveIssue={handleResolveIssue}
-                    />
+                    <div className={mobileResultTab === "conflicts" ? "block" : "hidden sm:block"}>
+                      <ConflictsPanel
+                        issues={agentState.issues ?? []}
+                        onResolveIssue={handleResolveIssue}
+                      />
+                    </div>
 
-                    <RankedQuestionsPanel
-                      questions={agentState.questions}
-                      category={agentState.category ?? "website"}
-                    />
+                    <div className={mobileResultTab === "questions" ? "block" : "hidden sm:block"}>
+                      <RankedQuestionsPanel
+                        questions={agentState.questions}
+                        category={agentState.category ?? "website"}
+                      />
+                    </div>
 
-                    <div ref={replySectionRef} className="scroll-mt-24">
+                    <div
+                      ref={replySectionRef}
+                      className={`scroll-mt-24 ${mobileResultTab === "questions" ? "block" : "hidden sm:block"}`}
+                    >
                       <ClientReplyPanel
                         replies={agentState.replies}
                         latestChanges={agentState.latestChanges}
@@ -1669,7 +1822,9 @@ export default function App() {
                       />
                     </div>
 
-                    <DecisionHistoryPanel events={agentState.historyEvents ?? []} />
+                    <div className={mobileResultTab === "conflicts" ? "block" : "hidden sm:block"}>
+                      <DecisionHistoryPanel events={agentState.historyEvents ?? []} />
+                    </div>
                   </div>
                 </div>
               )}

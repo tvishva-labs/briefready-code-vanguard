@@ -1915,5 +1915,139 @@ describe("15. Cross-category conflicts, mobile category detection, fallback mess
   });
 });
 
+describe("16. Final judging: conflict wordings (incl. Hinglish), fallback extraction, mobile tabs, backup & error states", () => {
+  it("flags 4 differently worded cases (including Hinglish) for all 7 conflict types and skips compatible cases", () => {
+    const mustFlag: Array<{ group: string; cat: ProjectCategory; text: string; expectedId: string }> = [
+      // budget
+      { group: "budget", cat: "website", text: "Our budget is ₹15,000. Actually the max budget is ₹40,000.", expectedId: "det-cross-two-budgets" },
+      { group: "budget", cat: "ecommerce", text: "We can spend $1,000 total. Total budget is $3,500.", expectedId: "det-cross-two-budgets" },
+      { group: "budget", cat: "mobile_app", text: "Budget limit is 2 lakhs. We can afford up to 5 lakhs for the app.", expectedId: "det-cross-two-budgets" },
+      { group: "budget-hinglish", cat: "website", text: "Mera budget 20,000 hai. Maximum budget 50k rakha hai.", expectedId: "det-cross-two-budgets" },
+
+      // deadline
+      { group: "deadline", cat: "website", text: "The deadline is May 15, 2027. We must launch by June 30, 2027.", expectedId: "det-cross-two-deadlines" },
+      { group: "deadline", cat: "mobile_app", text: "Go-live on 2027-04-01. Final delivery before 2027-05-10.", expectedId: "det-cross-two-deadlines" },
+      { group: "deadline", cat: "ecommerce", text: "Target release is 10th August 2027. Must be ready by 25 September 2027.", expectedId: "det-cross-two-deadlines" },
+      { group: "deadline-hinglish", cat: "website", text: "Website 10 May 2027 tak live chahiye. Launch date 20 June 2027 rakhni hai.", expectedId: "det-cross-two-deadlines" },
+
+      // login
+      { group: "login", cat: "mobile_app", text: "App with no login. Members sign in to book classes.", expectedId: "det-mob-noaccounts-vs-accounts" },
+      { group: "login", cat: "ecommerce", text: "No login needed. Customers log in to view orders.", expectedId: "det-ecom-nologin-vs-accounts" },
+      { group: "login", cat: "website", text: "Without any accounts required. Each user should have their own account and password.", expectedId: "det-web-nologin-vs-memberonly" },
+      { group: "login-hinglish", cat: "website", text: "Koi login nahi chahiye. Members ko sign in karna padega.", expectedId: "det-web-nologin-vs-memberonly" },
+
+      // cash on delivery
+      { group: "cod", cat: "ecommerce", text: "No cash on delivery should be offered. COD is required for local orders.", expectedId: "det-ecom-nocod-vs-cod" },
+      { group: "cod", cat: "website", text: "Do not accept COD. Customers can pay via cash on delivery.", expectedId: "det-web-nocod-vs-cod" },
+      { group: "cod", cat: "mobile_app", text: "Disable cash on delivery. Please allow cash on delivery for orders.", expectedId: "det-mob-nocod-vs-cod" },
+      { group: "cod-hinglish", cat: "ecommerce", text: "COD nahi chahiye. Cash on delivery available hona chahiye.", expectedId: "det-ecom-nocod-vs-cod" },
+
+      // returns
+      { group: "returns", cat: "ecommerce", text: "There are no returns on any orders. Customers can return items within 14 days.", expectedId: "det-ecom-noreturns-vs-returns" },
+      { group: "returns", cat: "website", text: "All sales are final. We offer a 7-day return policy.", expectedId: "det-web-noreturns-vs-returns" },
+      { group: "returns", cat: "mobile_app", text: "Items are non-returnable. Refunds are allowed within 30 days.", expectedId: "det-mob-noreturns-vs-returns" },
+      { group: "returns-hinglish", cat: "ecommerce", text: "Return nahi hoga. 7 days ke andar return allowed hai.", expectedId: "det-ecom-noreturns-vs-returns" },
+
+      // platforms
+      { group: "platforms", cat: "mobile_app", text: "Android only app. It must run on iPhone too.", expectedId: "det-mob-android-only-vs-ios-only" },
+      { group: "platforms", cat: "mobile_app", text: "Build exclusively for Android. We also need support for iOS.", expectedId: "det-mob-android-only-vs-ios-only" },
+      { group: "platforms", cat: "mobile_app", text: "iOS only app. Should also work on Android.", expectedId: "det-mob-ios-only-vs-android" },
+      { group: "platforms-hinglish", cat: "mobile_app", text: "Sirf Android app chahiye. iPhone par bhi chalna chahiye.", expectedId: "det-mob-android-only-vs-ios-only" },
+
+      // page count
+      { group: "pages", cat: "website", text: "I want a single page site. Make different pages for menu and contact.", expectedId: "det-web-onepage-vs-multipage" },
+      { group: "pages", cat: "website", text: "Just one page website. Also create a home page, about page and blog page.", expectedId: "det-web-onepage-vs-multipage" },
+      { group: "pages", cat: "website", text: "One-pager only. Needs a multi-page website with dedicated pages.", expectedId: "det-web-onepage-vs-multipage" },
+      { group: "pages-hinglish", cat: "website", text: "Single page website chahiye. Menu aur contact ke liye alag pages banao.", expectedId: "det-web-onepage-vs-multipage" },
+    ];
+
+    for (const c of mustFlag) {
+      const live = detectDeterministicIssues(
+        c.cat,
+        [{ sourceId: "request", sourceLabel: "Request", text: c.text }],
+        [],
+        {},
+      );
+      const found = live.find((i) => i.id === c.expectedId && i.type === "contradiction" && i.severity === "blocking");
+      assert.ok(found, `[${c.group}] live missed: "${c.text}"`);
+      assert.equal(found.evidenceQuotes.length, 2, `[${c.group}] expected 2 verbatim quotes`);
+
+      const fb = runFallbackAnalysis(c.text, "Live AI is unavailable.", [], 0, c.cat);
+      const fbFound = (fb.issues ?? []).find((i) => i.id === c.expectedId && i.type === "contradiction" && i.severity === "blocking");
+      assert.ok(fbFound, `[${c.group}] fallback missed: "${c.text}"`);
+    }
+
+    const compatible: Array<{ cat: ProjectCategory; text: string }> = [
+      { cat: "website", text: "Our budget is ₹15,000 to ₹25,000." },
+      { cat: "ecommerce", text: "Budget is 20k. Total budget is ₹20,000." },
+      { cat: "mobile_app", text: "Launch date is May 15, 2027. Phase 2 on August 1, 2027." },
+      { cat: "website", text: "Deadline is May 15, 2027. Target release is 15 May 2027." },
+      { cat: "website", text: "No login for visitors, only an admin login to update the menu." },
+      { cat: "website", text: "No login needed. Users don't have to sign in." },
+      { cat: "ecommerce", text: "No cash on delivery, only UPI and cards." },
+      { cat: "ecommerce", text: "All sales are final and no returns are accepted." },
+      { cat: "mobile_app", text: "Android first, iPhone later in phase 2." },
+      { cat: "mobile_app", text: "Only Android. We don't need iPhone." },
+      { cat: "website", text: "A single page website with menu and contact sections." },
+    ];
+
+    for (const neg of compatible) {
+      const issues = detectDeterministicIssues(
+        neg.cat,
+        [{ sourceId: "request", sourceLabel: "Request", text: neg.text }],
+        [],
+        {},
+      );
+      const blocking = issues.filter((i) => i.type === "contradiction" && i.severity === "blocking");
+      assert.deepEqual(blocking, [], `[${neg.cat}] unexpectedly flagged compatible text: "${neg.text}"`);
+    }
+  });
+
+  it("extracts explicit budgets, dates, and platforms in fallback mode as Needs review (never Confirmed)", () => {
+    const text = "Need an Android and iOS app. Budget is ₹25,000 to ₹40,000. Launch by June 15, 2027.";
+    const fb = runFallbackAnalysis(text, "Live AI is unavailable.", [], 0, "mobile_app");
+
+    assert.equal(fb.fallbackMode, true);
+    assert.ok(fb.points.length >= 4, "Expected explicit budget, date, and platform points");
+
+    const quotes = fb.points.map((p) => p.quote);
+    assert.ok(quotes.includes("₹25,000 to ₹40,000"), `Missing budget range quote in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("June 15, 2027"), `Missing date quote in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("Android"), `Missing Android quote in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("iOS"), `Missing iOS quote in ${JSON.stringify(quotes)}`);
+
+    for (const pt of fb.points) {
+      assert.equal(pt.kind, "unclear", `Point must never be confirmed: ${pt.text}`);
+      assert.equal(pt.needsHumanReview, true);
+      assert.equal(pt.reviewStatus, "pending");
+      assert.equal(pt.quoteVerified, true);
+      assert.ok(verifyQuoteSpan(pt.quote, text), `Quote must match verbatim: "${pt.quote}"`);
+    }
+    for (const dec of fb.decisions) {
+      assert.notEqual(dec.state, "confirmed", `Decision must never be confirmed in fallback: ${dec.checklistId}`);
+    }
+    assert.ok(fb.briefText.includes("To be confirmed"));
+
+    // No inference when nothing explicit is present
+    const vagueOnly = runFallbackAnalysis("Need a modern app for my shop.", "Live AI is unavailable.", [], 0, "mobile_app");
+    assert.equal(vagueOnly.points.filter((p) => p.id.startsWith("fb-rule-")).length, 0);
+  });
+
+  it("includes mobile 4-tab view (Questions first, CSS-hidden to preserve edits), post-save backup button, and empty/>3000 validation", () => {
+    const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+    assert.ok(appSrc.includes('useState<"questions" | "requirements" | "conflicts" | "brief">("questions")'));
+    assert.ok(appSrc.includes('aria-label="Mobile analysis result tabs"'));
+    assert.ok(appSrc.includes("hidden sm:block"));
+    assert.ok(appSrc.includes("Download backup"));
+    assert.ok(appSrc.includes("Server storage may reset on redeploy"));
+    assert.ok(appSrc.includes("Please paste or type a client request before analysing."));
+    assert.ok(appSrc.includes("Your full text is kept — shorten it slightly and retry."));
+    assert.equal(appSrc.includes("e.target.value.slice(0, MAX_REQUEST_CHARS)"), false);
+    assert.equal(appSrc.includes("maxLength={MAX_REQUEST_CHARS}"), false);
+    assert.ok(appSrc.includes("inFlightRef.current || isAnalysing"));
+  });
+});
+
+
 
 

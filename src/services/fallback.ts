@@ -3,11 +3,125 @@ import { buildAssumptionGuard, createInitialSubFields, generateBrief } from "./b
 import {
   detectDeterministicIssues,
   getOpenContradictionChecklistIds,
+  parseDeadlineDateFromSentence,
+  parseSingleBudgetFromSentence,
+  splitSourceSentences,
 } from "./conflicts.ts";
 import { rankQuestions } from "./ranker.ts";
 import { calculateReadiness } from "./readiness.ts";
-import { detectInjectionMatches, findVagueHighlights, isPointInjectionLike } from "./validator.ts";
-import type { AgentState, AgentStep, Decision, Point, ProjectCategory } from "../types.ts";
+import {
+  detectInjectionMatches,
+  findVagueHighlights,
+  isPointInjectionLike,
+  verifyQuoteSpan,
+} from "./validator.ts";
+import type { AgentState, AgentStep, ChecklistId, Decision, Point, ProjectCategory } from "../types.ts";
+
+const BUDGET_RANGE_REGEX =
+  /(?:₹|rs\.?|inr|\$|usd|€|eur|£|gbp)\s*\d[\d,]*(?:\.\d+)?\s*(?:k|lakhs?|lacs?|crores?)?\s*(?:to|[-–—])\s*(?:₹|rs\.?|inr|\$|usd|€|eur|£|gbp)?\s*\d[\d,]*(?:\.\d+)?\s*(?:k|lakhs?|lacs?|crores?)?/i;
+
+const EXPLICIT_DATE_REGEX =
+  /\b(?:20\d{2}-\d{1,2}-\d{1,2}|(?:january|february|march|april|may|june|july|august|september|sept|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+20\d{2})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:january|february|march|april|may|june|july|august|september|sept|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.?(?:,?\s+20\d{2})?|\d{1,2}\/\d{1,2}\/20\d{2})\b/gi;
+
+const EXPLICIT_PLATFORM_REGEX =
+  /\b(?:Android|iOS|iPhone|iPad|Play Store|Google Play|App Store|WordPress|Shopify|WooCommerce|Magento|Webflow|Wix|Squarespace|React Native|Flutter)\b/gi;
+
+function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory): Point[] {
+  const validIds = new Set<ChecklistId>(getChecklistForCategory(category).map((c) => c.id));
+  const out: Point[] = [];
+  const seenKeys = new Set<string>();
+  let nextIdx = 1;
+
+  const pushExactPoint = (
+    kindLabel: string,
+    rawQuote: string,
+    checklistId: ChecklistId | null,
+    reason: string,
+  ) => {
+    const trimmed = rawQuote.trim();
+    if (!trimmed) return;
+    const dedupeKey = `${kindLabel}:${trimmed.toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) return;
+    const span = verifyQuoteSpan(trimmed, text);
+    if (!span) return;
+    const exactQuote = text.slice(span.start, span.end);
+    const pt: Point = {
+      id: `fb-rule-${nextIdx}`,
+      kind: "unclear",
+      text: `${kindLabel}: "${exactQuote}" (Needs review)`,
+      quote: exactQuote,
+      checklistId: checklistId && validIds.has(checklistId) ? checklistId : null,
+      reason,
+      vagueTerms: [],
+      sourceLabel: "Request",
+      sourceId: "request",
+      quoteVerified: true,
+      quoteSpan: { start: span.start, end: span.end, sourceId: "request" },
+      needsHumanReview: true,
+      reviewStatus: "pending",
+    };
+    if (isPointInjectionLike(pt)) return;
+    seenKeys.add(dedupeKey);
+    nextIdx += 1;
+    out.push(pt);
+  };
+
+  for (const sentence of splitSourceSentences(text)) {
+    const rangeMatch = sentence.match(BUDGET_RANGE_REGEX);
+    if (rangeMatch?.[0]) {
+      pushExactPoint(
+        "Budget mentioned",
+        rangeMatch[0],
+        "budget",
+        "Explicit budget range quoted by rule in fallback mode — Needs review before confirming.",
+      );
+    } else {
+      const parsedBudget = parseSingleBudgetFromSentence(sentence);
+      if (parsedBudget?.raw) {
+        pushExactPoint(
+          "Budget mentioned",
+          parsedBudget.raw,
+          "budget",
+          "Explicit budget amount quoted by rule in fallback mode — Needs review before confirming.",
+        );
+      }
+    }
+
+    const parsedDeadline = parseDeadlineDateFromSentence(sentence);
+    if (parsedDeadline?.raw) {
+      pushExactPoint(
+        "Date mentioned",
+        parsedDeadline.raw,
+        "deadline",
+        "Explicit date quoted by rule in fallback mode — Needs review before confirming.",
+      );
+    } else {
+      for (const dateMatch of sentence.matchAll(EXPLICIT_DATE_REGEX)) {
+        if (dateMatch[0]) {
+          pushExactPoint(
+            "Date mentioned",
+            dateMatch[0],
+            "deadline",
+            "Explicit date quoted by rule in fallback mode — Needs review before confirming.",
+          );
+        }
+      }
+    }
+  }
+
+  for (const platMatch of text.matchAll(EXPLICIT_PLATFORM_REGEX)) {
+    if (platMatch[0]) {
+      pushExactPoint(
+        "Platform mentioned",
+        platMatch[0],
+        "target_platforms",
+        "Explicit platform name quoted by rule in fallback mode — Needs review before confirming.",
+      );
+    }
+  }
+
+  return out;
+}
 
 /**
  * Deterministic rule-based fallback mode when Gemini fails after 1 retry
@@ -25,6 +139,8 @@ export function runFallbackAnalysis(
   const vagueHighlights = findVagueHighlights(text);
   const checklist = getChecklistForCategory(category);
   const categoryLabel = CATEGORY_LABELS[category];
+
+  const rulePoints = extractRuleBasedFallbackPoints(text, category);
 
   const vaguePoints: Point[] = vagueHighlights
     .map((vh, idx) => ({
@@ -48,11 +164,13 @@ export function runFallbackAnalysis(
     }))
     .filter((pt) => !isPointInjectionLike(pt));
 
+  const fallbackPoints: Point[] = [...rulePoints, ...vaguePoints];
+
   const subFields = createInitialSubFields(category);
   const issues = detectDeterministicIssues(
     category,
     [{ sourceId: "request", sourceLabel: "Request", text }],
-    vaguePoints,
+    fallbackPoints,
     subFields,
     [],
   );
@@ -85,13 +203,13 @@ export function runFallbackAnalysis(
   const readiness = calculateReadiness(decisions, category, issues);
   const { text: briefText, fields: briefFields } = generateBrief(
     `${categoryLabel} (manual review)`,
-    vaguePoints,
+    fallbackPoints,
     subFields,
     {},
     category,
     blockedIds,
   );
-  const assumptions = buildAssumptionGuard(text, vaguePoints, subFields, category);
+  const assumptions = buildAssumptionGuard(text, fallbackPoints, subFields, category);
 
   const elapsedFallback = Math.max(1, Math.round(performance.now() - stepStart));
 
@@ -111,7 +229,7 @@ export function runFallbackAnalysis(
 
   pushStep({
     tool: "fallbackMode",
-    summary: `Rule-based fallback active: ${vagueHighlights.length} vague terms flagged, ${decisions.length} decisions marked for manual review`,
+    summary: `Rule-based fallback active: ${rulePoints.length} explicit detail(s) quoted for review, ${vagueHighlights.length} vague term(s) flagged, ${decisions.length} decisions marked for manual review`,
     detail: reason.startsWith("Demo mode:") ? reason : "Live AI is unavailable. Showing limited rule-based results.",
     elapsedMs: elapsedFallback,
     status: "warn",
@@ -148,7 +266,7 @@ export function runFallbackAnalysis(
     category,
     projectType: categoryLabel,
     originalText: text,
-    points: vaguePoints,
+    points: fallbackPoints,
     decisions,
     subFields,
     issues,
@@ -157,8 +275,8 @@ export function runFallbackAnalysis(
     assumptions,
     steps,
     verification: {
-      totalSpans: vaguePoints.length,
-      matchedSpans: vaguePoints.length,
+      totalSpans: fallbackPoints.length,
+      matchedSpans: fallbackPoints.length,
       failedSpans: 0,
       correctedSpans: 0,
       downgradedSpans: 0,
