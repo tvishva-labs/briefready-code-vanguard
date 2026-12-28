@@ -25,7 +25,7 @@ BriefReady separates **AI extraction** from **deterministic decision-making**. G
 - **Ranked clarifying questions & WhatsApp template**: Prioritises open contradictions, changed decisions, tensions, and high-weight checklist gaps, with copy and **Send on WhatsApp** (`https://wa.me/?text=`, clipboard fallback if too long).
 - **Client reply clarification loop**: Validates follow-up reply quotes strictly against the reply text, keeps the user's draft intact on submission failures, shows a compact **Before vs After** comparison card (readiness, unresolved conflicts, missing/confirmed items, honest drops, and pending changed decisions), and creates `changed_decision` review items instead of silently overwriting confirmed decisions.
 - **Persistent project memory & decision history**: Save, auto-save (after explicit first save), reopen, rename, delete, and audit projects in SQLite with deduplicated history events and JSON backup export/import.
-- **Optional sign-in & guest access**: Visitors can sign in with Google or Email/Password (Firebase Authentication only — no Firestore) or enter Guest Mode immediately with **5 free live analyses** (failed calls, retries, fallback mode, saved results, demo project, client replies, and self-checks do not count toward those 5). Separate per-route guest caps and per-IP rate limits protect Gemini quota on all AI endpoints.
+- **Optional sign-in & guest access**: Visitors can sign in with Google or Email/Password (Firebase Authentication only — no Firestore) or enter Guest Mode immediately with **20 free live analyses** (failed calls, retries, fallback mode, saved results, demo project, client replies, and self-checks do not count toward those 20). Separate per-route guest caps and per-IP rate limits protect Gemini quota on all AI endpoints.
 - **Safe fallback & reliability guards**: Server-side (`22s`) and client-side (`25s` Gemini / `15s` API) timeouts, strict JSON schema and allowed-ID validation, one safe retry after `5` seconds (`RETRY_DELAY_MS = 5000`) on transient failures, double-click submission guards, `"Not saved"` + **Retry** recovery UI, and labelled rule-based fallback mode that still runs deterministic conflict/dependency detection and supports client replies.
 - **Built-in Test Lab**: Includes 12 preset scenarios (7 with saved extractions requiring **0 AI calls**) and **146** deterministic unit self-checks.
 
@@ -35,7 +35,7 @@ BriefReady separates **AI extraction** from **deterministic decision-making**. G
 
 1. **Multi-domain support**: Separate weighted checklists, extraction prompts, schemas, and ranked questions for **Website**, **Mobile App**, and **E-commerce** — plus negation-aware detection and manual category switching.
 2. **Conflict and dependency detection**: Deterministic rules for contradictions, tensions, and prerequisites, plus an optional Gemini conflict-suggestion call whose proposed pairs are discarded unless **both** quotes match verbatim. Open blocking contradictions prevent `"Ready to start"`.
-3. **Persistent SQLite project memory, auth & guest limits**: Optional Firebase Auth sign-in (`user:<uid>`) and Guest Mode (`guest:<sha256>` with a server-enforced limit of **5 free live analyses**), owner-isolated SQLite CRUD with WAL mode and transactions, deduplicated decision history, guest-to-user project claim on sign-in, and JSON backup export/import.
+3. **Persistent SQLite project memory, auth & guest limits**: Optional Firebase Auth sign-in (`user:<uid>`) and Guest Mode (`guest:<sha256>` with a server-enforced limit of **20 free live analyses**), owner-isolated SQLite CRUD with WAL mode and transactions, deduplicated decision history, guest-to-user project claim on sign-in, and JSON backup export/import.
 
 ---
 
@@ -86,7 +86,7 @@ BriefReady separates **AI extraction** from **deterministic decision-making**. G
   - Configured with `PRAGMA foreign_keys = ON;` and `PRAGMA journal_mode = WAL;`. All mutations execute inside `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK` transactions, and identical retried history events are deduplicated.
 - **Authentication & owner isolation**:
   - **Signed-in users**: Firebase Authentication only (Google or Email/Password; **no Firestore**). Requests send `Authorization: Bearer <idToken>`, verified server-side via `firebase-admin` (`verifyIdToken`), scoping rows to `user:<uid>`. Invalid tokens receive `401` and never fall back to guest mode.
-  - **Guest Mode & quota protection**: Enter immediately with no sign-up. A random 128-bit `X-Workspace-Key` stored in `localStorage` is hashed via SHA-256 on the server (`guest:<sha256>`). Guests receive **5 free live analyses** on `/api/gemini/extract` (enforced server-side before calling Gemini and incremented only after a successful, schema-validated extraction). Separate SQLite-backed guest caps protect the secondary AI routes without counting against those 5: `/api/gemini/correct-quotes` (`15`), `/api/gemini/extract-reply` (`20`), and `/api/gemini/detect-conflicts` (`10`). A per-IP sliding-window rate limiter (`20/min`, `60/hr`) applies across all four `/api/gemini/*` routes (returning `429` with `Retry-After` and keeping user text intact on screen), using Express `trust proxy` (default `1` hop, configurable via `TRUST_PROXY`). Test Lab **"Run live"** is restricted to signed-in users; saved samples, demo project, and self-checks remain open.
+  - **Guest Mode & quota protection**: Enter immediately with no sign-up. A random 128-bit `X-Workspace-Key` stored in `localStorage` is hashed via SHA-256 on the server (`guest:<sha256>`). Guests receive **20 free live analyses** on `/api/gemini/extract` (enforced server-side before calling Gemini and incremented only after a successful, schema-validated extraction). Separate SQLite-backed guest caps protect the secondary AI routes without counting against those 20: `/api/gemini/correct-quotes` (`15`), `/api/gemini/extract-reply` (`20`), and `/api/gemini/detect-conflicts` (`10`). A per-IP sliding-window rate limiter (`20/min`, `60/hr`) applies across all four `/api/gemini/*` routes (returning `429` with `Retry-After` and keeping user text intact on screen), using Express `trust proxy` (default `1` hop, configurable via `TRUST_PROXY`). Test Lab **"Run live"** is restricted to signed-in users; saved samples, demo project, and self-checks remain open.
   - When a guest signs in, their saved guest projects move to their account via `POST /api/projects/claim-guest` while `guest_usage` stays intact so quota cannot be reset.
   - Every query filters by `owner`; accessing another owner's project or history returns `404`.
 - **Auto-save behavior**: Auto-save only activates after you explicitly click **Save Project** for the first time, is debounced, skips unchanged snapshots, guards against overlapping saves, and shows **"Not saved"** with a **Retry** button on failure without losing screen state.
@@ -117,7 +117,7 @@ Client Message (or Follow-up Reply)
 3. Auth & Guest Quota Gate + Per-IP Rate Limit + Gemini Proxy (server.ts, store: false)
   │   ├─ Per-IP sliding window: 20/min, 60/hr across all 4 /api/gemini/* routes
   │   ├─ Bearer Firebase ID token → unlimited (invalid token → 401)
-  │   └─ X-Workspace-Key (SHA-256) → 5 extract; separate caps: 15 quotes, 20 replies, 10 conflicts
+  │   └─ X-Workspace-Key (SHA-256) → 20 extract; separate caps: 15 quotes, 20 replies, 10 conflicts
   ▼
 4. Server & Client Schema Validation + Verbatim Quote Validator (src/services/validator.ts)
   │   ├─ Max 1 quote repair attempt (/api/gemini/correct-quotes) → else Unclear
@@ -203,13 +203,13 @@ npm start
   - Conflicts, dependencies, readiness blocking, conflict resolution & negative cases
   - Category detection, domain isolation, manual category switching & all **146** built-in self-checks
   - Client-side Gemini schema validation, invalid JSON, empty response, timeout, `429` rate limit & fallback mode (via stubbed `fetch` inside tests only)
-  - SQLite create, update, rename, history deduplication, server-restart reopen, cross-owner `404` isolation, strict Bearer `401`, guest→user migration preserving `guest_usage`, delete cascade & guest limit of **5**
+  - SQLite create, update, rename, history deduplication, server-restart reopen, cross-owner `404` isolation, strict Bearer `401`, guest→user migration preserving `guest_usage`, delete cascade & guest limit of **20**
   - Backup JSON export/import validation
   - Conflicts in fallback mode (`runFallbackAnalysis`) with readiness blocking and client replies on fallback-created projects
   - Broader contradiction rules (one-page vs separate pages, no login vs user accounts, Android-only vs iPhone, no online payments vs UPI) plus rewordings and compatible negative cases
-  - Separate SQLite-backed guest caps on secondary Gemini routes (without affecting `/extract`'s 5 free analyses) and per-IP sliding-window rate limits across all four `/api/gemini/*` routes including proxied `X-Forwarded-For` IP separation
+  - Separate SQLite-backed guest caps on secondary Gemini routes (without affecting `/extract`'s 20 free analyses) and per-IP sliding-window rate limits across all four `/api/gemini/*` routes including proxied `X-Forwarded-For` IP separation
   - WhatsApp share link builder (encoding, empty-questions disable, encoded URL length limit including Tamil/Hindi) and Before vs After reply comparison (improvements, honest drops, and pending changed decisions)
-  - Latest run: **25/25 tests passed** across **10 suites** (exit code `0`).
+  - Latest run: **54/54 tests passed** across **15 suites** (exit code `0`).
 - **In-app Test Lab**: Open the **Test Lab** tab, keep **Saved (0 AI calls)** selected to verify the 7 saved samples across Website, Mobile App, and E-commerce, and click **Run self-checks** to execute all **146** deterministic unit checks. Signed-in users can switch to **Run live** to test presets against Gemini.
 - **Type-check & build**: `npm run lint` (`tsc --noEmit`) and `npm run build` (`vite build`) pass cleanly.
 

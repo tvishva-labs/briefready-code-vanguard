@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from "react";
-import { AlertTriangle, CheckCircle2, FileText, MessageSquare } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, CheckCircle2, ChevronDown, FileText, MessageSquare } from "lucide-react";
 import type { Point, ReplyRecord, VagueHighlight } from "../types.ts";
 
 interface OriginalRequestPanelProps {
@@ -78,6 +78,7 @@ export function OriginalRequestPanel({
   onSelectPoint,
 }: OriginalRequestPanelProps) {
   const spanRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   const requestPoints = useMemo(
     () => points.filter((p) => p.sourceId === "request"),
@@ -91,10 +92,14 @@ export function OriginalRequestPanel({
 
   useEffect(() => {
     if (!selectedPointId) return;
-    const el = spanRefs.current.get(selectedPointId);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
+    setMobileOpen(true);
+    const id = window.requestAnimationFrame(() => {
+      const el = spanRefs.current.get(selectedPointId);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    });
+    return () => window.cancelAnimationFrame(id);
   }, [selectedPointId, pulseKey]);
 
   const firstOccurrenceRendered = new Set<string>();
@@ -106,7 +111,28 @@ export function OriginalRequestPanel({
     >
       {/* Light paper evidence window matching the signature preview card */}
       <div className="rounded-2xl border border-[#7DD3FC]/40 bg-gradient-to-b from-[#F4F8FF] to-[#E9F0FA] p-5 text-[#0F172A] shadow-[0_20px_50px_-22px_rgba(0,0,0,0.8),0_0_24px_rgba(56,242,207,0.12)]">
-        <div className="flex items-start justify-between gap-3 mb-3 border-b border-[#CBD5E1]/80 pb-3">
+        <button
+          type="button"
+          onClick={() => setMobileOpen((prev) => !prev)}
+          aria-expanded={mobileOpen}
+          className="sm:hidden w-full flex items-center justify-between gap-3 text-left"
+        >
+          <span className="text-base font-semibold text-[#0F172A] flex items-center gap-2">
+            <FileText className="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
+            Original request
+          </span>
+          <span className="flex items-center gap-2">
+            <span className="text-xs font-mono text-[#475569] tabular-nums whitespace-nowrap">
+              {originalText.length} chars
+            </span>
+            <ChevronDown
+              className={`h-4 w-4 text-[#475569] transition-transform ${mobileOpen ? "rotate-180" : ""}`}
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+
+        <div className="hidden sm:flex items-start justify-between gap-3 mb-3 border-b border-[#CBD5E1]/80 pb-3">
           <div>
             <div className="flex items-center gap-1.5 mb-2" aria-hidden="true">
               <span className="h-2.5 w-2.5 rounded-full bg-[#F87171]" />
@@ -122,6 +148,8 @@ export function OriginalRequestPanel({
             {originalText.length} chars
           </span>
         </div>
+
+        <div className={mobileOpen ? "mt-3 pt-3 border-t border-[#CBD5E1]/80 sm:mt-0 sm:pt-0 sm:border-t-0 block" : "hidden sm:block"}>
 
         {/* Highlight legend */}
         <div className="mb-3.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#334155]">
@@ -209,6 +237,7 @@ export function OriginalRequestPanel({
         <p className="mt-3 text-[11px] text-[#475569]">
           Click any highlighted passage to jump to its card. The original client message is never altered.
         </p>
+        </div>
       </div>
 
       {/* Client Replies */}

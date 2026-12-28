@@ -385,7 +385,7 @@ describe("4. Gemini client schema validation & failure handling (stubbed fetch)"
 });
 
 describe("5. SQLite project memory, restart durability, isolation, history dedup & guest limit", () => {
-  it("supports create, update, rename, history dedup, restart reopen, owner isolation, delete cascade, and guest limit of 5", async () => {
+  it("supports create, update, rename, history dedup, restart reopen, owner isolation, delete cascade, and guest limit of 20", async () => {
     const guestA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const guestB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const guestLimitKey = "cccccccccccccccccccccccccccccccc";
@@ -787,7 +787,7 @@ describe("8. Broader conflict rules & compatible negative cases", () => {
 });
 
 describe("9. Server Gemini quota protection (separate guest route caps + per-IP rate limit)", () => {
-  it("enforces separate guest caps on secondary routes without consuming the 5 free analyses", async () => {
+  it("enforces separate guest caps on secondary routes without consuming the 20 free analyses", async () => {
     const guestKey = "dddddddddddddddddddddddddddddddd";
     const stubGemini: NonNullable<Parameters<typeof serverModule.createApp>[0]>["geminiCreate"] = async (args) => {
       if (args.input.includes("<failed_points>")) {
@@ -847,7 +847,7 @@ describe("9. Server Gemini quota protection (separate guest route caps + per-IP 
       });
       assert.equal(confRes.status, 429);
 
-      // Secondary caps MUST NOT consume the 5 free /extract analyses
+      // Secondary caps MUST NOT consume the 20 free /extract analyses
       assert.equal(dbModule.getGuestAnalysisUsage(owner).used, 0);
       const extractRes = await fetch(`${srv.baseUrl}/api/gemini/extract`, {
         method: "POST",
@@ -1838,6 +1838,80 @@ describe("15. Cross-category conflicts, mobile category detection, fallback mess
     assert.ok(heroSrc.includes('lazy(() =>\n  import("./RobotMascot3D.tsx")'));
     assert.ok(appSrc.includes("mobileSummaryRef"));
     assert.ok(cardsSrc.includes("mobileOpenGroups"));
+
+    const origReqSrc = fs.readFileSync(path.resolve("src/components/OriginalRequestPanel.tsx"), "utf8");
+    const stepsSrc = fs.readFileSync(path.resolve("src/components/AgentStepsPanel.tsx"), "utf8");
+    const guardSrc = fs.readFileSync(path.resolve("src/components/AssumptionGuardPanel.tsx"), "utf8");
+    assert.ok(origReqSrc.includes("useState(false)"));
+    assert.ok(stepsSrc.includes("useState(false)"));
+    assert.ok(guardSrc.includes("useState(false)"));
+  });
+
+  it("flags bare members/customers/users sign in or log in against no login in live and fallback mode across all categories", () => {
+    const cases: Array<{ text: string; quoteA: string; quoteB: string }> = [
+      {
+        text: "App with no login. Members sign in to book classes.",
+        quoteA: "App with no login.",
+        quoteB: "Members sign in to book classes.",
+      },
+      {
+        text: "No login needed. Customers log in to view orders.",
+        quoteA: "No login needed.",
+        quoteB: "Customers log in to view orders.",
+      },
+      {
+        text: "No login required. Users sign in to save items.",
+        quoteA: "No login required.",
+        quoteB: "Users sign in to save items.",
+      },
+    ];
+    const expectedIdByCat: Record<ProjectCategory, string> = {
+      website: "det-web-nologin-vs-memberonly",
+      mobile_app: "det-mob-noaccounts-vs-accounts",
+      ecommerce: "det-ecom-nologin-vs-accounts",
+    };
+
+    for (const cat of categories) {
+      for (const c of cases) {
+        const expectedId = expectedIdByCat[cat];
+        const live = detectDeterministicIssues(
+          cat,
+          [{ sourceId: "request", sourceLabel: "Request", text: c.text }],
+          [],
+          {},
+        );
+        const liveFound = live.find(
+          (i) => i.id === expectedId && i.type === "contradiction" && i.severity === "blocking",
+        );
+        assert.ok(liveFound, `[${cat}] live missed: "${c.text}"`);
+        assert.equal(liveFound.evidenceQuotes[0].quote, c.quoteA);
+        assert.equal(liveFound.evidenceQuotes[1].quote, c.quoteB);
+
+        const fb = runFallbackAnalysis(c.text, "Live AI is unavailable.", [], 0, cat);
+        const fbFound = (fb.issues ?? []).find(
+          (i) => i.id === expectedId && i.type === "contradiction" && i.severity === "blocking",
+        );
+        assert.ok(fbFound, `[${cat}] fallback missed: "${c.text}"`);
+        assert.equal(fbFound.evidenceQuotes[0].quote, c.quoteA);
+        assert.equal(fbFound.evidenceQuotes[1].quote, c.quoteB);
+      }
+
+      const compatibles = [
+        "No login for visitors, only an admin login.",
+        "No login needed. Users don't have to sign in.",
+        "No login needed. No members sign in.",
+      ];
+      for (const okText of compatibles) {
+        const live = detectDeterministicIssues(
+          cat,
+          [{ sourceId: "request", sourceLabel: "Request", text: okText }],
+          [],
+          {},
+        );
+        const blocking = live.filter((i) => i.type === "contradiction" && i.severity === "blocking");
+        assert.deepEqual(blocking, [], `[${cat}] unexpectedly flagged: "${okText}"`);
+      }
+    }
   });
 });
 
