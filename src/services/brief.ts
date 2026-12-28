@@ -261,7 +261,7 @@ export function generateDeliverables(
       (p) =>
         p.kind === "requirement" &&
         p.quoteVerified &&
-        p.reviewStatus !== "rejected" &&
+        p.reviewStatus === "approved" &&
         !(p.checklistId && blockedChecklistIds.has(p.checklistId)),
     )
     .map((p) => ({

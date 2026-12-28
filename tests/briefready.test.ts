@@ -27,6 +27,7 @@ import {
 import {
   createInitialSubFields,
   generateBrief,
+  generateDeliverables,
   syncMarkdownBrief,
 } from "../src/services/brief.ts";
 import {
@@ -170,7 +171,14 @@ describe("2. Conflicts, dependencies, readiness gating, and negative cases", () 
     assert.equal(resolved.decisions.find((d) => d.checklistId === "pages")?.state, "confirmed");
     assert.ok(resolved.readiness.score > state.readiness.score);
     assert.ok((resolved.historyEvents ?? []).some((h) => h.eventType === "conflict_resolved"));
-    assert.ok(resolved.deliverables.length > 0);
+    assert.equal(resolved.deliverables.length, 0);
+
+    const approved = recalculateState(resolved, {
+      points: resolved.points.map((p) =>
+        p.id === "p3" ? { ...p, reviewStatus: "approved" as const } : p,
+      ),
+    });
+    assert.ok(approved.deliverables.length > 0);
   });
 
   it("blocks 'Ready to start' even when checklist weight is 100% if a contradiction is open", () => {
@@ -2358,6 +2366,115 @@ describe("17. Readiness gating, human approval in brief, and deliverables persis
     } finally {
       await stopTempServer(srv.server);
     }
+  });
+
+  it("includes only verified approved non-conflicting requirements in generateDeliverables, updates immediately on approve/reject, and preserves ticks", () => {
+    const approvedPt = makePoint({
+      id: "d-approved",
+      text: "Cake menu page",
+      quote: "cake menu page",
+      checklistId: "pages",
+      reviewStatus: "approved",
+    });
+    const pendingPt = makePoint({
+      id: "d-pending",
+      text: "WhatsApp contact button",
+      quote: "WhatsApp contact button",
+      checklistId: "pages",
+      reviewStatus: "pending",
+    });
+    const rejectedPt = makePoint({
+      id: "d-rejected",
+      text: "Customer blog",
+      quote: "customer blog",
+      checklistId: "pages",
+      reviewStatus: "rejected",
+    });
+    const unclearPt = makePoint({
+      id: "d-unclear",
+      kind: "unclear",
+      text: "Modern design",
+      quote: "modern design",
+      checklistId: "style_reference",
+      reviewStatus: "approved",
+    });
+    const unverifiedPt = makePoint({
+      id: "d-unverified",
+      text: "Newsletter signup",
+      quote: "newsletter signup",
+      checklistId: "pages",
+      quoteVerified: false,
+      reviewStatus: "approved",
+    });
+    const conflictPt = makePoint({
+      id: "d-conflict",
+      text: "Launch by March 5",
+      quote: "launch by March 5",
+      checklistId: "deadline",
+      reviewStatus: "approved",
+    });
+
+    const points = [approvedPt, pendingPt, rejectedPt, unclearPt, unverifiedPt, conflictPt];
+    const blocked = new Set<"deadline">(["deadline"]);
+
+    // Initial: ONLY approved verified non-conflicting point appears
+    const initial = generateDeliverables(points, [], blocked);
+    assert.deepEqual(
+      initial.map((d) => d.pointId),
+      ["d-approved"],
+    );
+
+    // Tick the approved deliverable, then approve the pending point -> adds immediately and keeps tick
+    const ticked = initial.map((d) => (d.pointId === "d-approved" ? { ...d, checked: true } : d));
+    const afterApprovePoints = points.map((p) =>
+      p.id === "d-pending" ? { ...p, reviewStatus: "approved" as const } : p,
+    );
+    const afterApprove = generateDeliverables(afterApprovePoints, ticked, blocked);
+    assert.deepEqual(
+      afterApprove.map((d) => ({ pointId: d.pointId, checked: d.checked })),
+      [
+        { pointId: "d-approved", checked: true },
+        { pointId: "d-pending", checked: false },
+      ],
+    );
+
+    // Reject the newly approved point -> removes immediately and keeps existing tick on approved item
+    const afterRejectPoints = afterApprovePoints.map((p) =>
+      p.id === "d-pending" ? { ...p, reviewStatus: "rejected" as const } : p,
+    );
+    const afterReject = generateDeliverables(afterRejectPoints, afterApprove, blocked);
+    assert.deepEqual(
+      afterReject.map((d) => ({ pointId: d.pointId, checked: d.checked })),
+      [{ pointId: "d-approved", checked: true }],
+    );
+
+    // Verify recalculateState also updates deliverables immediately on approve and reject
+    const baseState: AgentState = {
+      ...runFallbackAnalysis("Cake menu page with WhatsApp contact button.", "demo", [], 0, "website"),
+      points: [approvedPt, pendingPt],
+      deliverables: [{ id: "deliv-d-approved", text: "Cake menu page", checked: true, sourceLabel: "Request", pointId: "d-approved" }],
+    };
+    const approvedViaState = recalculateState(baseState, {
+      points: [approvedPt, { ...pendingPt, reviewStatus: "approved" }],
+    });
+    assert.deepEqual(
+      approvedViaState.deliverables.map((d) => ({ pointId: d.pointId, checked: d.checked })),
+      [
+        { pointId: "d-approved", checked: true },
+        { pointId: "d-pending", checked: false },
+      ],
+    );
+    const rejectedViaState = recalculateState(approvedViaState, {
+      points: [approvedPt, { ...pendingPt, reviewStatus: "rejected" }],
+    });
+    assert.deepEqual(
+      rejectedViaState.deliverables.map((d) => ({ pointId: d.pointId, checked: d.checked })),
+      [{ pointId: "d-approved", checked: true }],
+    );
+
+    // Empty-state copy in BriefAndDeliverables.tsx
+    const briefUi = fs.readFileSync(path.resolve("src/components/BriefAndDeliverables.tsx"), "utf8");
+    assert.ok(briefUi.includes("Approve requirements to add deliverables."));
   });
 });
 

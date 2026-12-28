@@ -249,7 +249,7 @@ export function BriefAndDeliverables({
           </ul>
         ) : (
           <p className="rounded-xl border border-dashed border-white/15 bg-[#081024]/50 px-4 py-3 text-xs text-[#94A8CE]">
-            No confirmed deliverables yet. Unverified or unclear items are never added to deliverables.
+            Approve requirements to add deliverables.
           </p>
         )}
       </section>
