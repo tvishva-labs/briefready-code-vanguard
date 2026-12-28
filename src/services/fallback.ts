@@ -26,6 +26,42 @@ const EXPLICIT_DATE_REGEX =
 const EXPLICIT_PLATFORM_REGEX =
   /\b(?:Android|iOS|iPhone|iPad|Play Store|Google Play|App Store|WordPress|Shopify|WooCommerce|Magento|Webflow|Wix|Squarespace|React Native|Flutter)\b/gi;
 
+function isBudgetSentenceNegated(sentence: string): boolean {
+  const cleaned = sentence.replace(/\b(?:no|not)\s+(?:more|less|higher|lower)\s+than\b/gi, " ");
+  return /\b(?:don'?t|do\s+not|doesn'?t|does\s+not|didn'?t|did\s+not|can'?t|cannot|won'?t|will\s+not|wouldn'?t|shouldn'?t|never)\s+(?:have|want|need|set|allocate|keep|afford|spend)\b|\bno\s+(?:fixed\s+|set\s+|specific\s+)?budget\s+of\b|\bwithout\s+(?:a\s+)?budget\s+of\b|\bnot\s+(?:a\s+)?budget\s+of\b|\bbudget\s+(?:is\s+)?not\b|\bnot\s+spending\b|\bno\s+money\s+for\b/i.test(
+    cleaned,
+  );
+}
+
+function isDateSentenceNegated(sentence: string): boolean {
+  const cleaned = sentence
+    .replace(/\b(?:no|not)\s+(?:later|earlier|more|less)\s+than\b/gi, " ")
+    .replace(/\bnot\s+after\b/gi, " ");
+  return /\b(?:can'?t|cannot|won'?t|will\s+not|don'?t|do\s+not|doesn'?t|does\s+not|didn'?t|did\s+not|couldn'?t|shouldn'?t|unable\s+to|not\s+able\s+to|impossible\s+to|not\s+(?:launching|shipping|delivering|releasing|going\s+live|ready|done|due|by|on|before)|no\s+(?:launch|delivery|release|deadline)\s+(?:by|on|before|until)|never\s+(?:launch|deliver|release)|(?:is|are)\s+not\s+(?:by|on|before|until|\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b/i.test(
+    cleaned,
+  );
+}
+
+function isPlatformMentionNegated(clause: string, matchStart: number, matchEnd: number): boolean {
+  const prefix = clause.slice(0, matchStart);
+  const suffix = clause.slice(matchEnd);
+  if (
+    /\b(?:not|no|never|without|exclude|excluding|skip|drop|avoid|don'?t|do\s+not|doesn'?t|does\s+not|won'?t|will\s+not|can'?t|cannot|shouldn'?t|isn'?t|aren'?t|nahi)\b/i.test(
+      prefix,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^\s*(?:par|pe)?\s*nahi\b|^\s*(?:is|are)\s+not\s+(?:needed|required|wanted|supported|included)\b|^\s*not\s+(?:needed|required|wanted|supported|included)\b/i.test(
+      suffix,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory): Point[] {
   const validIds = new Set<ChecklistId>(getChecklistForCategory(category).map((c) => c.id));
   const out: Point[] = [];
@@ -67,56 +103,64 @@ function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory)
   };
 
   for (const sentence of splitSourceSentences(text)) {
-    const rangeMatch = sentence.match(BUDGET_RANGE_REGEX);
-    if (rangeMatch?.[0]) {
-      pushExactPoint(
-        "Budget mentioned",
-        rangeMatch[0],
-        "budget",
-        "Explicit budget range quoted by rule in fallback mode — Needs review before confirming.",
-      );
-    } else {
-      const parsedBudget = parseSingleBudgetFromSentence(sentence);
-      if (parsedBudget?.raw) {
+    if (!isBudgetSentenceNegated(sentence)) {
+      const rangeMatch = sentence.match(BUDGET_RANGE_REGEX);
+      if (rangeMatch?.[0]) {
         pushExactPoint(
           "Budget mentioned",
-          parsedBudget.raw,
+          rangeMatch[0],
           "budget",
-          "Explicit budget amount quoted by rule in fallback mode — Needs review before confirming.",
+          "Explicit budget range quoted by rule in fallback mode — Needs review before confirming.",
         );
-      }
-    }
-
-    const parsedDeadline = parseDeadlineDateFromSentence(sentence);
-    if (parsedDeadline?.raw) {
-      pushExactPoint(
-        "Date mentioned",
-        parsedDeadline.raw,
-        "deadline",
-        "Explicit date quoted by rule in fallback mode — Needs review before confirming.",
-      );
-    } else {
-      for (const dateMatch of sentence.matchAll(EXPLICIT_DATE_REGEX)) {
-        if (dateMatch[0]) {
+      } else {
+        const parsedBudget = parseSingleBudgetFromSentence(sentence);
+        if (parsedBudget?.raw) {
           pushExactPoint(
-            "Date mentioned",
-            dateMatch[0],
-            "deadline",
-            "Explicit date quoted by rule in fallback mode — Needs review before confirming.",
+            "Budget mentioned",
+            parsedBudget.raw,
+            "budget",
+            "Explicit budget amount quoted by rule in fallback mode — Needs review before confirming.",
           );
         }
       }
     }
-  }
 
-  for (const platMatch of text.matchAll(EXPLICIT_PLATFORM_REGEX)) {
-    if (platMatch[0]) {
-      pushExactPoint(
-        "Platform mentioned",
-        platMatch[0],
-        "target_platforms",
-        "Explicit platform name quoted by rule in fallback mode — Needs review before confirming.",
-      );
+    if (!isDateSentenceNegated(sentence)) {
+      const parsedDeadline = parseDeadlineDateFromSentence(sentence);
+      if (parsedDeadline?.raw) {
+        pushExactPoint(
+          "Date mentioned",
+          parsedDeadline.raw,
+          "deadline",
+          "Explicit date quoted by rule in fallback mode — Needs review before confirming.",
+        );
+      } else {
+        for (const dateMatch of sentence.matchAll(EXPLICIT_DATE_REGEX)) {
+          if (dateMatch[0]) {
+            pushExactPoint(
+              "Date mentioned",
+              dateMatch[0],
+              "deadline",
+              "Explicit date quoted by rule in fallback mode — Needs review before confirming.",
+            );
+          }
+        }
+      }
+    }
+
+    const clauses = sentence.split(/[,;]|\b(?:but|however|while|whereas|instead)\b/i);
+    for (const clause of clauses) {
+      for (const platMatch of clause.matchAll(EXPLICIT_PLATFORM_REGEX)) {
+        const value = platMatch[0];
+        const start = platMatch.index ?? 0;
+        if (!value || isPlatformMentionNegated(clause, start, start + value.length)) continue;
+        pushExactPoint(
+          "Platform mentioned",
+          value,
+          "target_platforms",
+          "Explicit platform name quoted by rule in fallback mode — Needs review before confirming.",
+        );
+      }
     }
   }
 

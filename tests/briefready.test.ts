@@ -2046,6 +2046,25 @@ describe("16. Final judging: conflict wordings (incl. Hinglish), fallback extrac
     assert.equal(appSrc.includes("maxLength={MAX_REQUEST_CHARS}"), false);
     assert.ok(appSrc.includes("inFlightRef.current || isAnalysing"));
   });
+
+  it("respects negation in fallback rule-based extraction while keeping normal cases working", () => {
+    const negBudget = runFallbackAnalysis("We don't have a budget of 50000.", "Live AI is unavailable.", [], 0, "website");
+    assert.deepEqual(negBudget.points.filter((p) => p.id.startsWith("fb-rule-")), []);
+
+    const negPlatform = runFallbackAnalysis("Not for iOS.", "Live AI is unavailable.", [], 0, "mobile_app");
+    assert.deepEqual(negPlatform.points.filter((p) => p.id.startsWith("fb-rule-")), []);
+
+    const negDate = runFallbackAnalysis("We can't launch by 5 March.", "Live AI is unavailable.", [], 0, "website");
+    assert.deepEqual(negDate.points.filter((p) => p.id.startsWith("fb-rule-")), []);
+
+    const androidOnly = runFallbackAnalysis("Android only, not iOS", "Live AI is unavailable.", [], 0, "mobile_app");
+    const androidQuotes = androidOnly.points.filter((p) => p.id.startsWith("fb-rule-")).map((p) => p.quote);
+    assert.deepEqual(androidQuotes, ["Android"]);
+
+    const noLaterThan = runFallbackAnalysis("Launch no later than 5 March", "Live AI is unavailable.", [], 0, "website");
+    const dateQuotes = noLaterThan.points.filter((p) => p.id.startsWith("fb-rule-")).map((p) => p.quote);
+    assert.deepEqual(dateQuotes, ["5 March"]);
+  });
 });
 
 
