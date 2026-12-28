@@ -283,16 +283,22 @@ export function generateBrief(
 ): { text: string; fields: BriefField[] } {
   const activePoints = points.filter((p) => p.reviewStatus !== "rejected");
   const contextFacts = activePoints.filter((p) => p.kind === "context_fact" && p.quoteVerified);
-  const requirements = activePoints.filter(
+  const eligibleRequirements = activePoints.filter(
     (p) =>
       p.kind === "requirement" &&
       p.quoteVerified &&
       !(p.checklistId && blockedChecklistIds.has(p.checklistId)),
   );
+  const approvedRequirements = eligibleRequirements.filter(
+    (p) => p.reviewStatus === "approved",
+  );
+  const pendingRequirements = eligibleRequirements.filter(
+    (p) => p.reviewStatus === "pending",
+  );
 
   const hasOrdering =
     category === "website" &&
-    requirements.some((p) => /order|booking|donate|donation|checkout/i.test(`${p.text} ${p.quote}`));
+    approvedRequirements.some((p) => /order|booking|donate|donation|checkout/i.test(`${p.text} ${p.quote}`));
 
   const fields = buildBriefFields(subFields, points, checklistApprovals, category).map((f) => {
     if (f.checklistId && blockedChecklistIds.has(f.checklistId)) {
@@ -303,7 +309,7 @@ export function generateBrief(
       };
     }
     if (f.key === "online_ordering" && hasOrdering) {
-      const match = requirements.find((p) =>
+      const match = approvedRequirements.find((p) =>
         /order|booking|donate|donation|checkout/i.test(`${p.text} ${p.quote}`),
       );
       return {
@@ -332,9 +338,14 @@ export function generateBrief(
       : ["- To be confirmed"]),
     "",
     `## Confirmed requirements`,
-    ...(requirements.length > 0
-      ? requirements.map((p) => `- ${p.text} ("${p.quote}")`)
+    ...(approvedRequirements.length > 0
+      ? approvedRequirements.map((p) => `- ${p.text} ("${p.quote}")`)
       : ["- To be confirmed"]),
+    "",
+    `## Awaiting your review`,
+    ...(pendingRequirements.length > 0
+      ? pendingRequirements.map((p) => `- ${p.text} ("${p.quote}")`)
+      : ["- None"]),
     "",
     `## Key decisions`,
     ...fields.map((f) => `- ${f.label}: ${f.value}`),
@@ -365,15 +376,83 @@ function findSectionRange(lines: string[], headingTitle: string): { start: numbe
   return { start, end };
 }
 
+type BriefPointSection = "Context" | "Confirmed requirements" | "Awaiting your review";
+
+function getBriefSectionPlaceholder(sectionTitle: BriefPointSection): string {
+  return sectionTitle === "Awaiting your review" ? "- None" : "- To be confirmed";
+}
+
+function getPointBriefSection(
+  p: Point | undefined,
+  blockedChecklistIds: Set<ChecklistId>,
+): BriefPointSection | null {
+  if (!p) return null;
+  if (p.reviewStatus === "rejected" || !p.quoteVerified || p.kind === "unclear") return null;
+  if (p.kind === "context_fact") return "Context";
+  if (p.checklistId && blockedChecklistIds.has(p.checklistId)) return null;
+  if (p.reviewStatus === "approved") return "Confirmed requirements";
+  if (p.reviewStatus === "pending") return "Awaiting your review";
+  return null;
+}
+
+function removeBulletsFromSection(
+  lines: string[],
+  sectionTitle: BriefPointSection,
+  bulletsToRemove: string[],
+): { lines: string[]; removed: boolean } {
+  const range = findSectionRange(lines, sectionTitle);
+  if (!range || bulletsToRemove.length === 0) return { lines, removed: false };
+
+  const targetSet = new Set(bulletsToRemove.map((b) => b.trim()).filter(Boolean));
+  const next = [...lines];
+  let removed = false;
+
+  for (let i = range.end - 1; i > range.start; i--) {
+    if (targetSet.has(next[i].trim())) {
+      next.splice(i, 1);
+      removed = true;
+    }
+  }
+
+  if (removed) {
+    const updatedRange = findSectionRange(next, sectionTitle);
+    if (
+      updatedRange &&
+      next.slice(updatedRange.start + 1, updatedRange.end).every((l) => !l.trim())
+    ) {
+      next.splice(updatedRange.start + 1, 0, getBriefSectionPlaceholder(sectionTitle));
+    }
+  }
+
+  return { lines: next, removed };
+}
+
 function upsertBulletInSection(
   lines: string[],
-  sectionTitle: string,
+  sectionTitle: BriefPointSection,
   newBullet: string,
   matchCandidates: string[],
 ): string[] {
   const range = findSectionRange(lines, sectionTitle);
   if (!range) {
-    return [...lines, "", `## ${sectionTitle}`, newBullet];
+    const next = [...lines];
+    if (sectionTitle === "Awaiting your review") {
+      const confirmedRange = findSectionRange(next, "Confirmed requirements");
+      if (confirmedRange) {
+        let insertAt = confirmedRange.end;
+        while (insertAt > confirmedRange.start + 1 && next[insertAt - 1].trim() === "") {
+          insertAt -= 1;
+        }
+        next.splice(insertAt, 0, "", `## ${sectionTitle}`, newBullet);
+        return next;
+      }
+      const keyRange = findSectionRange(next, "Key decisions");
+      if (keyRange) {
+        next.splice(keyRange.start, 0, `## ${sectionTitle}`, newBullet, "");
+        return next;
+      }
+    }
+    return [...next, "", `## ${sectionTitle}`, newBullet];
   }
 
   const next = [...lines];
@@ -393,9 +472,13 @@ function upsertBulletInSection(
     return next;
   }
 
-  const tbcIdx = bodySlice.findIndex((line) => /^-\s+to be confirmed\s*$/i.test(line.trim()));
-  if (tbcIdx !== -1) {
-    next[range.start + 1 + tbcIdx] = newBullet;
+  const placeholderIdx = bodySlice.findIndex((line) =>
+    sectionTitle === "Awaiting your review"
+      ? /^-\s+(?:none|to be confirmed)\s*$/i.test(line.trim())
+      : /^-\s+to be confirmed\s*$/i.test(line.trim()),
+  );
+  if (placeholderIdx !== -1) {
+    next[range.start + 1 + placeholderIdx] = newBullet;
     return next;
   }
 
@@ -418,6 +501,7 @@ export function syncMarkdownBrief(
   nextPoints: Point[],
   generatedText: string,
   briefEdited: boolean,
+  blockedChecklistIds: Set<ChecklistId> = new Set(),
 ): string {
   if (!briefEdited || !currentText.trim()) {
     return generatedText;
@@ -456,38 +540,41 @@ export function syncMarkdownBrief(
     }
   }
 
+  const allSections: BriefPointSection[] = [
+    "Context",
+    "Confirmed requirements",
+    "Awaiting your review",
+  ];
   const prevPointMap = new Map(prevPoints.map((p) => [p.id, p]));
   for (const pt of nextPoints) {
     const prev = prevPointMap.get(pt.id);
-    const isNowConfirmed = pt.kind !== "unclear" && pt.quoteVerified && pt.reviewStatus !== "rejected";
-    const wasConfirmed =
-      prev && prev.kind !== "unclear" && prev.quoteVerified && prev.reviewStatus !== "rejected";
+    const nextSection = getPointBriefSection(pt, blockedChecklistIds);
+    const newBullet = `- ${pt.text} ("${pt.quote}")`;
+    const oldBullet = prev ? `- ${prev.text} ("${prev.quote}")` : "";
+    const bulletsToRemove = [oldBullet, newBullet].filter(Boolean);
 
-    if (isNowConfirmed && (!wasConfirmed || prev?.text !== pt.text || prev?.quote !== pt.quote)) {
-      const sectionTitle = pt.kind === "context_fact" ? "Context" : "Confirmed requirements";
-      const bullet = `- ${pt.text} ("${pt.quote}")`;
-      const matchCandidates = [prev?.text, prev?.originalText, pt.originalText].filter(
-        (c): c is string => Boolean(c && c.trim().length > 0),
-      );
-      lines = upsertBulletInSection(lines, sectionTitle, bullet, matchCandidates);
-    } else if (wasConfirmed && !isNowConfirmed) {
-      const sectionTitle = prev.kind === "context_fact" ? "Context" : "Confirmed requirements";
-      const range = findSectionRange(lines, sectionTitle);
-      if (range) {
-        const oldBullet = `- ${prev.text} ("${prev.quote}")`;
-        const idx = lines.findIndex(
-          (line, i) => i > range.start && i < range.end && line.trim() === oldBullet.trim(),
+    let removedFromOther = false;
+    for (const sec of allSections) {
+      if (sec === nextSection) continue;
+      const result = removeBulletsFromSection(lines, sec, bulletsToRemove);
+      lines = result.lines;
+      if (result.removed) removedFromOther = true;
+    }
+
+    if (nextSection) {
+      const changed =
+        !prev ||
+        prev.reviewStatus !== pt.reviewStatus ||
+        prev.kind !== pt.kind ||
+        prev.quoteVerified !== pt.quoteVerified ||
+        prev.text !== pt.text ||
+        prev.quote !== pt.quote;
+
+      if (changed || removedFromOther) {
+        const matchCandidates = [prev?.text, prev?.originalText, pt.originalText].filter(
+          (c): c is string => Boolean(c && c.trim().length > 0),
         );
-        if (idx !== -1) {
-          lines.splice(idx, 1);
-          const updatedRange = findSectionRange(lines, sectionTitle);
-          if (
-            updatedRange &&
-            lines.slice(updatedRange.start + 1, updatedRange.end).every((l) => !l.trim())
-          ) {
-            lines.splice(updatedRange.start + 1, 0, "- To be confirmed");
-          }
-        }
+        lines = upsertBulletInSection(lines, nextSection, newBullet, matchCandidates);
       }
     }
   }

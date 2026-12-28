@@ -53,23 +53,23 @@ export function ReadinessCard({ state }: ReadinessCardProps) {
   const dashOffset = circumference - (displayScore / 100) * circumference;
 
   const ringColor =
-    readiness.score < 40
+    readiness.verdict === "Not ready: clarify first"
       ? "#F43F5E"
-      : readiness.score < 75
+      : readiness.verdict !== "Ready to start"
         ? "#FBBF24"
         : "#38F2CF";
 
   const verdictStyle =
-    readiness.score < 40
+    readiness.verdict === "Not ready: clarify first"
       ? "bg-[#F43F5E]/15 text-[#FDA4AF] border border-[#F43F5E]/40"
-      : readiness.score < 75
+      : readiness.verdict !== "Ready to start"
         ? "bg-[#FBBF24]/15 text-[#FDE68A] border border-[#FBBF24]/40"
         : "bg-[#22C55E]/15 text-[#86EFAC] border border-[#22C55E]/40";
 
   const VerdictIcon =
-    readiness.score < 40
+    readiness.verdict === "Not ready: clarify first"
       ? AlertCircle
-      : readiness.score < 75
+      : readiness.verdict !== "Ready to start"
         ? AlertTriangle
         : CheckCircle2;
 

@@ -25,7 +25,13 @@ import {
   subscribeGuestUsage,
 } from "../src/services/gemini.ts";
 import {
+  createInitialSubFields,
+  generateBrief,
+  syncMarkdownBrief,
+} from "../src/services/brief.ts";
+import {
   applyReplyExtraction,
+  recalculateState,
   resolveProjectIssue,
   retryFailedChunks,
   runAnalysis,
@@ -33,6 +39,7 @@ import {
 } from "../src/services/orchestrator.ts";
 import {
   buildBackupPayload,
+  computeProjectStateSignature,
   getProjectNameSaveState,
   MAX_PROJECT_NAME_LENGTH,
   setApiAuthProvider,
@@ -57,7 +64,7 @@ import {
   verifyQuoteAcrossSources,
   verifyQuoteSpan,
 } from "../src/services/validator.ts";
-import type { AgentState, Decision, ProjectCategory, ProjectIssue } from "../src/types.ts";
+import type { AgentState, Decision, Point, ProjectCategory, ProjectIssue } from "../src/types.ts";
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "briefready-test-"));
 const tempDbPath = path.join(tempDir, "test.db");
@@ -2064,6 +2071,293 @@ describe("16. Final judging: conflict wordings (incl. Hinglish), fallback extrac
     const noLaterThan = runFallbackAnalysis("Launch no later than 5 March", "Live AI is unavailable.", [], 0, "website");
     const dateQuotes = noLaterThan.points.filter((p) => p.id.startsWith("fb-rule-")).map((p) => p.quote);
     assert.deepEqual(dateQuotes, ["5 March"]);
+  });
+});
+
+describe("17. Readiness gating, human approval in brief, and deliverables persistence", () => {
+  function makeWebsiteDecisions(
+    overrides: Partial<Record<Decision["checklistId"], Decision["state"]>> = {},
+  ): Decision[] {
+    return getChecklistForCategory("website").map((item) => ({
+      checklistId: item.id,
+      label: item.label,
+      weight: item.weight,
+      state: overrides[item.id] ?? "confirmed",
+      summary: "Confirmed",
+      sourceLabel: "Request",
+      evidencePointIds: [],
+      needsHumanReview: false,
+      reviewStatus: "approved",
+    }));
+  }
+
+  function makePoint(overrides: Partial<Point> & Pick<Point, "id" | "text" | "quote">): Point {
+    return {
+      kind: "requirement",
+      checklistId: "pages",
+      reason: "",
+      vagueTerms: [],
+      sourceLabel: "Request",
+      sourceId: "request",
+      quoteVerified: true,
+      quoteSpan: { start: 0, end: overrides.quote.length, sourceId: "request" },
+      needsHumanReview: false,
+      reviewStatus: "pending",
+      ...overrides,
+    };
+  }
+
+  it("never returns Ready to start while any decision is missing/unclear or a blocking contradiction is open, and lists all blockers", () => {
+    // Score >= 75 with 1 missing low-weight decision (hosting_domain weight 1 of 24 => 96/100)
+    const oneMissing = calculateReadiness(
+      makeWebsiteDecisions({ hosting_domain: "missing" }),
+      "website",
+    );
+    assert.equal(oneMissing.score, Math.round((100 * 23) / 24));
+    assert.ok(oneMissing.score >= 75);
+    assert.notEqual(oneMissing.verdict, "Ready to start");
+    assert.ok(oneMissing.reasons.some((r) => r.includes("Hosting") && r.includes("missing")));
+
+    // Score >= 75 with 1 unclear low-weight decision (hosting_domain weight 1 => 98/100)
+    const oneUnclear = calculateReadiness(
+      makeWebsiteDecisions({ hosting_domain: "unclear" }),
+      "website",
+    );
+    assert.equal(oneUnclear.score, Math.round((100 * 23.5) / 24));
+    assert.ok(oneUnclear.score >= 75);
+    assert.notEqual(oneUnclear.verdict, "Ready to start");
+    assert.ok(oneUnclear.reasons.some((r) => r.includes("Hosting") && r.includes("unclear")));
+
+    // All confirmed or not_required with no blocking contradiction => Ready to start (100/100)
+    const allResolved = calculateReadiness(
+      makeWebsiteDecisions({ hosting_domain: "not_required", style_reference: "not_required" }),
+      "website",
+    );
+    assert.equal(allResolved.score, 100);
+    assert.equal(allResolved.verdict, "Ready to start");
+
+    // 2 blocking contradictions + 4 missing/unclear decisions => ALL 6 appear in reasons
+    const twoConflicts: ProjectIssue[] = [
+      {
+        id: "c-budget",
+        type: "contradiction",
+        severity: "blocking",
+        origin: "deterministic",
+        involvedDecisionIds: ["budget"],
+        evidenceQuotes: [],
+        plainLanguageExplanation: "Two different budget amounts.",
+        whyItMatters: "Cost mismatch.",
+        clarificationQuestion: "Which budget?",
+        status: "open",
+        labelA: "Budget ₹20,000",
+        labelB: "Budget ₹50,000",
+        timestamp: Date.now(),
+      },
+      {
+        id: "c-deadline",
+        type: "contradiction",
+        severity: "blocking",
+        origin: "deterministic",
+        involvedDecisionIds: ["deadline"],
+        evidenceQuotes: [],
+        plainLanguageExplanation: "Two different deadlines.",
+        whyItMatters: "Timeline mismatch.",
+        clarificationQuestion: "Which deadline?",
+        status: "open",
+        labelA: "Launch March 5",
+        labelB: "Launch June 1",
+        timestamp: Date.now(),
+      },
+    ];
+    const manyBlockers = calculateReadiness(
+      makeWebsiteDecisions({
+        budget: "missing",
+        deadline: "missing",
+        pages: "unclear",
+        hosting_domain: "missing",
+      }),
+      "website",
+      twoConflicts,
+    );
+    assert.notEqual(manyBlockers.verdict, "Ready to start");
+    assert.equal(manyBlockers.reasons.length, 6, `Expected all 6 blockers, got: ${JSON.stringify(manyBlockers.reasons)}`);
+    assert.ok(manyBlockers.reasons.some((r) => r.includes("Budget ₹20,000 vs Budget ₹50,000")));
+    assert.ok(manyBlockers.reasons.some((r) => r.includes("Launch March 5 vs Launch June 1")));
+    assert.ok(manyBlockers.reasons.some((r) => r.includes("Budget missing")));
+    assert.ok(manyBlockers.reasons.some((r) => r.includes("Deadline missing")));
+    assert.ok(manyBlockers.reasons.some((r) => r.includes("Pages unclear")));
+    assert.ok(manyBlockers.reasons.some((r) => r.includes("Hosting") && r.includes("missing")));
+
+    // Resolving a blocking issue and approving a decision recalculates readiness immediately
+    const baseState: AgentState = {
+      ...runFallbackAnalysis("Simple website with contact page.", "demo", [], 0, "website"),
+      issues: [twoConflicts[0]],
+    };
+    const beforeScore = baseState.readiness.score;
+    const updated = recalculateState(baseState, {
+      issues: [{ ...twoConflicts[0], status: "resolved" }],
+      checklistApprovals: {
+        budget: {
+          checklistId: "budget",
+          value: "₹20,000",
+          state: "confirmed",
+          sourceLabel: "Request",
+          reviewStatus: "approved",
+          updatedAt: Date.now(),
+        },
+      },
+    });
+    assert.ok(updated.readiness.score > beforeScore);
+  });
+
+  it("separates approved and pending verified requirements in generateBrief and syncMarkdownBrief while keeping exact quotes and manual edits", () => {
+    const approvedPt = makePoint({
+      id: "pt-approved",
+      text: "Show cake menu and prices",
+      quote: "cake menu with prices",
+      checklistId: "pages",
+      reviewStatus: "approved",
+    });
+    const pendingPt = makePoint({
+      id: "pt-pending",
+      text: "Allow online cake ordering",
+      quote: "customers can place orders online",
+      checklistId: "order_fulfilment_payment",
+      reviewStatus: "pending",
+    });
+    const rejectedPt = makePoint({
+      id: "pt-rejected",
+      text: "Add blog section",
+      quote: "maybe add a blog",
+      checklistId: "pages",
+      reviewStatus: "rejected",
+    });
+    const unclearPt = makePoint({
+      id: "pt-unclear",
+      kind: "unclear",
+      text: "Modern look",
+      quote: "modern look",
+      checklistId: "style_reference",
+      reviewStatus: "approved",
+    });
+    const conflictingPt = makePoint({
+      id: "pt-conflict",
+      text: "Launch by March 5",
+      quote: "launch by March 5",
+      checklistId: "deadline",
+      reviewStatus: "approved",
+    });
+
+    const subFields = createInitialSubFields("website");
+    const blocked = new Set<"deadline">(["deadline"]);
+    const points = [approvedPt, pendingPt, rejectedPt, unclearPt, conflictingPt];
+    const generated = generateBrief("Website", points, subFields, {}, "website", blocked);
+
+    const confirmedSection = generated.text.split("## Confirmed requirements")[1]?.split("## Awaiting your review")[0] ?? "";
+    const awaitingSection = generated.text.split("## Awaiting your review")[1]?.split("## Key decisions")[0] ?? "";
+
+    // Only approved verified non-conflicting point appears under Confirmed requirements
+    assert.ok(confirmedSection.includes('- Show cake menu and prices ("cake menu with prices")'));
+    assert.equal(confirmedSection.includes("Allow online cake ordering"), false);
+    assert.equal(confirmedSection.includes("Add blog section"), false);
+    assert.equal(confirmedSection.includes("Modern look"), false);
+    assert.equal(confirmedSection.includes("Launch by March 5"), false);
+
+    // Pending verified non-conflicting point appears under Awaiting your review
+    assert.ok(awaitingSection.includes('- Allow online cake ordering ("customers can place orders online")'));
+    assert.equal(awaitingSection.includes("Show cake menu and prices"), false);
+    assert.equal(awaitingSection.includes("Add blog section"), false);
+    assert.equal(awaitingSection.includes("Modern look"), false);
+    assert.equal(awaitingSection.includes("Launch by March 5"), false);
+
+    // Pending requirement must not mark Online ordering field confirmed
+    const orderingField = generated.fields.find((f) => f.key === "online_ordering");
+    assert.equal(orderingField?.isConfirmed, false);
+
+    // Approving the pending point updates briefText immediately in a manually edited brief WITHOUT losing manual notes
+    const editedBrief = `${generated.text}\n\nManual note: Confirm delivery radius with owner.`;
+    const nextPoints = points.map((p) =>
+      p.id === "pt-pending" ? { ...p, reviewStatus: "approved" as const } : p,
+    );
+    const nextGenerated = generateBrief("Website", nextPoints, subFields, {}, "website", blocked);
+    const synced = syncMarkdownBrief(
+      editedBrief,
+      generated.fields,
+      nextGenerated.fields,
+      points,
+      nextPoints,
+      nextGenerated.text,
+      true,
+      blocked,
+    );
+
+    const syncedConfirmed = synced.split("## Confirmed requirements")[1]?.split("## Awaiting your review")[0] ?? "";
+    const syncedAwaiting = synced.split("## Awaiting your review")[1]?.split("## Key decisions")[0] ?? "";
+    assert.ok(syncedConfirmed.includes('- Allow online cake ordering ("customers can place orders online")'));
+    assert.equal(syncedAwaiting.includes("Allow online cake ordering"), false);
+    assert.ok(syncedAwaiting.includes("- None"));
+    assert.ok(synced.includes("Manual note: Confirm delivery radius with owner."));
+  });
+
+  it("keeps deliverables progress separate from readiness and persists deliverable ticks across save and reopen", async () => {
+    const baseState = runFallbackAnalysis(
+      "Need a bakery website with cake menu and store pickup.",
+      "demo",
+      [],
+      0,
+      "website",
+    );
+    const withDeliverables: AgentState = {
+      ...baseState,
+      deliverables: [
+        { id: "deliv-1", text: "Cake menu page", checked: false, sourceLabel: "Request", pointId: "p1" },
+        { id: "deliv-2", text: "Store pickup info", checked: false, sourceLabel: "Request", pointId: "p2" },
+      ],
+    };
+    const sigBefore = computeProjectStateSignature(withDeliverables);
+    const ticked: AgentState = {
+      ...withDeliverables,
+      deliverables: withDeliverables.deliverables.map((d) =>
+        d.id === "deliv-1" ? { ...d, checked: true } : d,
+      ),
+    };
+    const sigAfter = computeProjectStateSignature(ticked);
+    assert.notEqual(sigBefore, sigAfter, "Deliverable tick must change state signature so auto-save triggers");
+    assert.equal(ticked.readiness.score, withDeliverables.readiness.score);
+    assert.equal(ticked.readiness.verdict, withDeliverables.readiness.verdict);
+
+    // Save and reopen through real temp HTTP + SQLite server
+    const srv = await startTempServer({ ipLimitPerMin: 200, ipLimitPerHour: 200 });
+    try {
+      const saveRes = await fetch(`${srv.baseUrl}/api/projects`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Workspace-Key": "delivtestkey00000000000000000001",
+        },
+        body: JSON.stringify({
+          name: "Bakery Deliverables Check",
+          category: "website",
+          readiness: ticked.readiness.score,
+          state: ticked,
+        }),
+      });
+      assert.equal(saveRes.status, 201);
+      const saved = ((await saveRes.json()) as { project: { id: string } }).project;
+
+      const reopenRes = await fetch(`${srv.baseUrl}/api/projects/${saved.id}`, {
+        headers: { "X-Workspace-Key": "delivtestkey00000000000000000001" },
+      });
+      assert.equal(reopenRes.status, 200);
+      const reopenedBody = (await reopenRes.json()) as { state?: AgentState; project?: { state: AgentState } };
+      const reopenedState = reopenedBody.state ?? reopenedBody.project?.state;
+      assert.ok(reopenedState, "Expected saved state on reopen");
+      assert.equal(reopenedState.deliverables.length, 2);
+      assert.equal(reopenedState.deliverables[0].checked, true);
+      assert.equal(reopenedState.deliverables[1].checked, false);
+    } finally {
+      await stopTempServer(srv.server);
+    }
   });
 });
 

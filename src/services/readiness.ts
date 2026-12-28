@@ -7,7 +7,8 @@ import type { Decision, ProjectCategory, ProjectIssue, ReadinessResult } from ".
  * - Confirmed or not_required: 1.0 * weight
  * - Unclear: 0.5 * weight
  * - Missing: 0.0 * weight
- * Open blocking contradictions prevent a "Ready to start" verdict.
+ * Open blocking contradictions or any missing/unclear checklist decision
+ * prevent a "Ready to start" verdict.
  */
 export function calculateReadiness(
   decisions: Decision[],
@@ -33,15 +34,16 @@ export function calculateReadiness(
   }
 
   const score = totalWeight > 0 ? Math.round((100 * resolvedWeight) / totalWeight) : 0;
-  const openBlockingCount = issues.filter(
+  const blockingIssues = issues.filter(
     (i) => i.status === "open" && i.type === "contradiction" && i.severity === "blocking",
-  ).length;
+  );
   const hasBlocking = hasBlockingOpenContradiction(issues);
+  const hasUnresolvedDecision = gaps.length > 0;
 
   let verdict: ReadinessResult["verdict"];
   if (score < 40) {
     verdict = "Not ready: clarify first";
-  } else if (score < 75 || hasBlocking) {
+  } else if (score < 75 || hasBlocking || hasUnresolvedDecision) {
     verdict = "Almost: ask the top questions";
   } else {
     verdict = "Ready to start";
@@ -53,17 +55,17 @@ export function calculateReadiness(
     return b.weight - a.weight;
   });
 
-  const gapReasons =
-    gaps.length > 0
-      ? gaps.slice(0, 2).map((g) => `${g.label} ${g.state} (weight ${g.weight})`)
-      : ["All checklist decisions are confirmed or marked not required."];
+  const conflictReasons = blockingIssues.map((issue) =>
+    issue.labelA && issue.labelB
+      ? `Unresolved contradiction: ${issue.labelA} vs ${issue.labelB}`
+      : `Unresolved contradiction: ${issue.plainLanguageExplanation}`,
+  );
+  const gapReasons = gaps.map((g) => `${g.label} ${g.state} (weight ${g.weight})`);
 
-  const reasons = hasBlocking
-    ? [
-        `${openBlockingCount} unresolved contradiction${openBlockingCount === 1 ? "" : "s"} must be resolved before starting`,
-        ...gapReasons.slice(0, 1),
-      ]
-    : gapReasons;
+  const reasons =
+    conflictReasons.length > 0 || gapReasons.length > 0
+      ? [...conflictReasons, ...gapReasons]
+      : ["All checklist decisions are confirmed or marked not required."];
 
   return {
     score,

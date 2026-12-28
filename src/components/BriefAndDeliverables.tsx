@@ -27,6 +27,7 @@ export function BriefAndDeliverables({
 }: BriefAndDeliverablesProps) {
   const [copied, setCopied] = useState(false);
   const [pdfStatus, setPdfStatus] = useState<{ mode: "ok" | "fallback"; text: string } | null>(null);
+  const deliveredCount = deliverables.filter((d) => d.checked).length;
 
   const handlePdfClick = () => {
     const result = onDownloadPdf ? onDownloadPdf() : undefined;
@@ -205,15 +206,20 @@ export function BriefAndDeliverables({
         aria-label="Deliverables checklist"
         className="glass-panel rounded-2xl p-5 animate-card-in"
       >
-        <div className="mb-3">
-          <span className="section-tag mb-1.5">Deliverables</span>
-          <h2 className="text-base font-semibold text-white flex items-center gap-2">
-            <CheckSquare className="h-4 w-4 text-[#38F2CF]" aria-hidden="true" />
-            Deliverables checklist
-          </h2>
-          <p className="text-xs text-[#94A8CE] mt-0.5">
-            Generated strictly from verified confirmed requirements.
-          </p>
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <span className="section-tag mb-1.5">Deliverables</span>
+            <h2 className="text-base font-semibold text-white flex items-center gap-2">
+              <CheckSquare className="h-4 w-4 text-[#38F2CF]" aria-hidden="true" />
+              Deliverables checklist
+            </h2>
+            <p className="text-xs text-[#94A8CE] mt-0.5">
+              Generated strictly from verified confirmed requirements. Delivery progress is tracked separately from readiness.
+            </p>
+          </div>
+          <span className="text-xs font-medium text-[#5EFCE0] tabular-nums shrink-0">
+            {deliveredCount} of {deliverables.length} delivered
+          </span>
         </div>
 
         {deliverables.length > 0 ? (

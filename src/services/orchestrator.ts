@@ -975,6 +975,7 @@ export function recalculateState(state: AgentState, overrides?: Partial<AgentSta
     merged.points,
     generated.text,
     merged.briefEdited,
+    blockedIds,
   );
 
   return {
