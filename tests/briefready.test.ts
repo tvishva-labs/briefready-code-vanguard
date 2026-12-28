@@ -298,10 +298,10 @@ describe("3. Domain detection, isolation, and input validation", () => {
     assert.equal(switched.decisions.filter((d) => !mobileIds.has(d.checklistId)).length, 0);
   });
 
-  it("passes all 152 built-in self-checks", () => {
+  it("passes all 156 built-in self-checks", () => {
     const results = runSelfChecks();
     const failed = results.filter((r) => !r.passed);
-    assert.equal(results.length, 152);
+    assert.equal(results.length, 156);
     assert.equal(failed.length, 0, JSON.stringify(failed));
   });
 });
@@ -1673,6 +1673,171 @@ describe("14. Long requests, truncation salvage, chunking, project name save & 2
     } finally {
       await stopTempServer(srv.server);
     }
+  });
+});
+
+describe("15. Cross-category conflicts, mobile category detection, fallback message, cleanup & lazy mascot", () => {
+  const categories: ProjectCategory[] = ["website", "mobile_app", "ecommerce"];
+
+  it("flags all 5 required blocking contradictions across all three categories in both live and fallback mode", () => {
+    const scenarios: Array<{
+      label: string;
+      text: string;
+      expectedIdByCat: Record<ProjectCategory, string>;
+      quoteA: string;
+      quoteB: string;
+    }> = [
+      {
+        label: "two different budget amounts",
+        text: "Our budget is ₹15,000 for this project. Actually the maximum budget is ₹40,000.",
+        expectedIdByCat: {
+          website: "det-cross-two-budgets",
+          mobile_app: "det-cross-two-budgets",
+          ecommerce: "det-cross-two-budgets",
+        },
+        quoteA: "Our budget is ₹15,000 for this project.",
+        quoteB: "Actually the maximum budget is ₹40,000.",
+      },
+      {
+        label: "two different deadline dates",
+        text: "The deadline is May 15, 2027. We must launch by June 30, 2027.",
+        expectedIdByCat: {
+          website: "det-cross-two-deadlines",
+          mobile_app: "det-cross-two-deadlines",
+          ecommerce: "det-cross-two-deadlines",
+        },
+        quoteA: "The deadline is May 15, 2027.",
+        quoteB: "We must launch by June 30, 2027.",
+      },
+      {
+        label: "no login vs members signing in / having accounts",
+        text: "No login needed for this build. Members must sign in with their own accounts.",
+        expectedIdByCat: {
+          website: "det-web-nologin-vs-memberonly",
+          mobile_app: "det-mob-noaccounts-vs-accounts",
+          ecommerce: "det-ecom-nologin-vs-accounts",
+        },
+        quoteA: "No login needed for this build.",
+        quoteB: "Members must sign in with their own accounts.",
+      },
+      {
+        label: "no cash on delivery vs COD required",
+        text: "No cash on delivery should be offered. COD is required for local orders.",
+        expectedIdByCat: {
+          website: "det-web-nocod-vs-cod",
+          mobile_app: "det-mob-nocod-vs-cod",
+          ecommerce: "det-ecom-nocod-vs-cod",
+        },
+        quoteA: "No cash on delivery should be offered.",
+        quoteB: "COD is required for local orders.",
+      },
+      {
+        label: "no returns vs returns allowed within N days",
+        text: "There are no returns on any orders. Customers can return items within 14 days.",
+        expectedIdByCat: {
+          website: "det-web-noreturns-vs-returns",
+          mobile_app: "det-mob-noreturns-vs-returns",
+          ecommerce: "det-ecom-noreturns-vs-returns",
+        },
+        quoteA: "There are no returns on any orders.",
+        quoteB: "Customers can return items within 14 days.",
+      },
+    ];
+
+    for (const cat of categories) {
+      for (const s of scenarios) {
+        const expectedId = s.expectedIdByCat[cat];
+
+        const liveIssues = detectDeterministicIssues(
+          cat,
+          [{ sourceId: "request", sourceLabel: "Request", text: s.text }],
+          [],
+          {},
+        );
+        const liveFound = liveIssues.find(
+          (i) => i.id === expectedId && i.type === "contradiction" && i.severity === "blocking",
+        );
+        assert.ok(liveFound, `[${cat}] live missed ${s.label}`);
+        assert.equal(liveFound.evidenceQuotes.length, 2);
+        assert.equal(liveFound.evidenceQuotes[0].quote, s.quoteA);
+        assert.equal(liveFound.evidenceQuotes[1].quote, s.quoteB);
+        assert.ok(liveFound.clarificationQuestion.trim().endsWith("?"));
+
+        const fb = runFallbackAnalysis(s.text, "Live AI is unavailable.", [], 0, cat);
+        const fbFound = (fb.issues ?? []).find(
+          (i) => i.id === expectedId && i.type === "contradiction" && i.severity === "blocking",
+        );
+        assert.ok(fbFound, `[${cat}] fallback missed ${s.label}`);
+        assert.equal(fbFound.evidenceQuotes[0].quote, s.quoteA);
+        assert.equal(fbFound.evidenceQuotes[1].quote, s.quoteB);
+      }
+    }
+  });
+
+  it("does NOT flag compatible budgets, admin-only login, or phase-2 dates", () => {
+    const compatibles: string[] = [
+      "Our budget is ₹15,000 to ₹25,000 for the whole build.",
+      "Budget is between $1,000 and $2,500 depending on scope.",
+      "Budget is ₹15,000. We can spend 15k total.",
+      "No login for visitors, admin login only.",
+      "No login needed for guests, only an admin login to update items.",
+      "Launch date is May 15, 2027. Phase 2 will follow on August 1, 2027.",
+      "The deadline is May 15, 2027. Target release is 15 May 2027.",
+    ];
+
+    for (const cat of categories) {
+      for (const text of compatibles) {
+        const issues = detectDeterministicIssues(
+          cat,
+          [{ sourceId: "request", sourceLabel: "Request", text }],
+          [],
+          {},
+        );
+        const blocking = issues.filter((i) => i.type === "contradiction" && i.severity === "blocking");
+        assert.deepEqual(blocking, [], `[${cat}] unexpectedly flagged: "${text}"`);
+      }
+    }
+  });
+
+  it("detects Android, iOS, iPhone, Play Store, and App Store as mobile_app while keeping unclear prompts ambiguous", () => {
+    assert.equal(detectProjectType("Android only app. It must run on iOS too.").decision, "mobile_app");
+    assert.equal(detectProjectType("Must work smoothly on Android devices.").decision, "mobile_app");
+    assert.equal(detectProjectType("Please build this experience for iOS.").decision, "mobile_app");
+    assert.equal(detectProjectType("Customers use iPhone every day.").decision, "mobile_app");
+    assert.equal(detectProjectType("We want to publish on Play Store.").decision, "mobile_app");
+    assert.equal(detectProjectType("Release it on the App Store soon.").decision, "mobile_app");
+    assert.equal(detectProjectType("I need an app for my restaurant.").decision, "ambiguous");
+    assert.equal(detectProjectType("Build something modern for my business.").decision, "ambiguous");
+  });
+
+  it("removes legacy key fallbacks and keySource, cleans fallback UI copy, moves demo toggle, and lazy-loads mascot", async () => {
+    const serverSrc = fs.readFileSync(path.resolve("server.ts"), "utf8");
+    assert.equal(serverSrc.includes("process.env.praveen"), false);
+    assert.equal(serverSrc.includes("process.env.final"), false);
+    assert.equal(serverSrc.includes("keySource"), false);
+
+    const srv = await startTempServer({ ipLimitPerMin: 200, ipLimitPerHour: 200 });
+    try {
+      const health = (await (await fetch(`${srv.baseUrl}/api/health`)).json()) as Record<string, unknown>;
+      assert.equal("keySource" in health, false);
+    } finally {
+      await stopTempServer(srv.server);
+    }
+
+    const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+    const testLabSrc = fs.readFileSync(path.resolve("src/components/TestLabTab.tsx"), "utf8");
+    const heroSrc = fs.readFileSync(path.resolve("src/components/HeroShowcase.tsx"), "utf8");
+    const cardsSrc = fs.readFileSync(path.resolve("src/components/PointCardsSection.tsx"), "utf8");
+
+    assert.ok(appSrc.includes("Live AI is unavailable. Showing limited rule-based results."));
+    assert.ok(appSrc.includes("Use saved result"));
+    assert.equal(appSrc.includes("Simulate API failure (demo fallback)"), false);
+    assert.ok(testLabSrc.includes("Simulate API failure (demo fallback)"));
+    assert.equal(appSrc.includes("Reason: {agentState.fallbackReason}"), false);
+    assert.ok(appSrc.includes('lazy(() =>\n  import("./components/RobotMascot3D.tsx")'));
+    assert.ok(heroSrc.includes('lazy(() =>\n  import("./RobotMascot3D.tsx")'));
+    assert.ok(appSrc.includes("mobileSummaryRef"));
+    assert.ok(cardsSrc.includes("mobileOpenGroups"));
   });
 });
 

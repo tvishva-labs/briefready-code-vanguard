@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
   Edit3,
   HelpCircle,
   Info,
@@ -72,7 +73,17 @@ export function PointCardsSection({
   const [editReason, setEditReason] = useState("");
   const [missingEvidenceQuote, setMissingEvidenceQuote] = useState("");
   const [checklistPromptId, setChecklistPromptId] = useState<string | null>(null);
+  const [mobileOpenGroups, setMobileOpenGroups] = useState({
+    confirmedReqs: false,
+    confirmedCtx: false,
+    unclear: false,
+    missing: false,
+  });
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const toggleMobileGroup = (key: keyof typeof mobileOpenGroups) => {
+    setMobileOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const quoteSources = useMemo<QuoteSource[]>(
     () => [
@@ -84,11 +95,22 @@ export function PointCardsSection({
 
   useEffect(() => {
     if (!selectedPointId) return;
+    const pt = points.find((p) => p.id === selectedPointId);
+    if (pt) {
+      const blocked = Boolean(pt.checklistId && getOpenContradictionChecklistIds(issues).has(pt.checklistId));
+      if (pt.kind === "unclear" || !pt.quoteVerified || blocked) {
+        setMobileOpenGroups((prev) => (prev.unclear ? prev : { ...prev, unclear: true }));
+      } else if (pt.kind === "requirement") {
+        setMobileOpenGroups((prev) => (prev.confirmedReqs ? prev : { ...prev, confirmedReqs: true }));
+      } else {
+        setMobileOpenGroups((prev) => (prev.confirmedCtx ? prev : { ...prev, confirmedCtx: true }));
+      }
+    }
     const el = cardRefs.current.get(selectedPointId);
     if (el) {
       el.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
-  }, [selectedPointId]);
+  }, [selectedPointId, points, issues]);
 
   const blockedIds = useMemo(() => getOpenContradictionChecklistIds(issues), [issues]);
   const isBlockedByConflict = (p: Point) =>
@@ -603,22 +625,44 @@ export function PointCardsSection({
         onMouseEnter={() => onHoverGroup?.("confirmed")}
         onMouseLeave={() => onHoverGroup?.(null)}
       >
-        <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={mobileOpenGroups.confirmedReqs}
+          onClick={() => toggleMobileGroup("confirmedReqs")}
+          className="sm:hidden w-full flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#070F26]/70 px-3.5 py-2.5 text-left text-sm font-semibold text-white cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 text-[#4ADE80]" aria-hidden="true" />
+            Confirmed requirements
+            <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
+              ({confirmedReqs.length})
+            </span>
+          </span>
+          <ChevronDown
+            className={`h-4 w-4 text-[#94A8CE] transition-transform ${
+              mobileOpenGroups.confirmedReqs ? "rotate-180" : ""
+            }`}
+            aria-hidden="true"
+          />
+        </button>
+        <h3 className="hidden sm:flex text-sm font-semibold text-white items-center gap-2">
           <CheckCircle2 className="h-4 w-4 text-[#4ADE80]" aria-hidden="true" />
           Confirmed requirements
           <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
             ({confirmedReqs.length})
           </span>
         </h3>
-        {confirmedReqs.length > 0 ? (
-          <div className="space-y-2.5">
-            {confirmedReqs.map((pt, idx) => renderPointCard(pt, "requirement", idx))}
-          </div>
-        ) : (
-          <p className="rounded-xl border border-dashed border-white/15 bg-[#070F26]/55 px-4 py-3 text-xs text-[#94A8CE]">
-            No verified requirements extracted yet.
-          </p>
-        )}
+        <div className={mobileOpenGroups.confirmedReqs ? "block" : "hidden sm:block"}>
+          {confirmedReqs.length > 0 ? (
+            <div className="space-y-2.5">
+              {confirmedReqs.map((pt, idx) => renderPointCard(pt, "requirement", idx))}
+            </div>
+          ) : (
+            <p className="rounded-xl border border-dashed border-white/15 bg-[#070F26]/55 px-4 py-3 text-xs text-[#94A8CE]">
+              No verified requirements extracted yet.
+            </p>
+          )}
+        </div>
       </div>
 
       {/* Group 2: Confirmed context facts */}
@@ -627,22 +671,44 @@ export function PointCardsSection({
         onMouseEnter={() => onHoverGroup?.("confirmed")}
         onMouseLeave={() => onHoverGroup?.(null)}
       >
-        <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={mobileOpenGroups.confirmedCtx}
+          onClick={() => toggleMobileGroup("confirmedCtx")}
+          className="sm:hidden w-full flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#070F26]/70 px-3.5 py-2.5 text-left text-sm font-semibold text-white cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <Info className="h-4 w-4 text-[#4ADE80]" aria-hidden="true" />
+            Confirmed context facts
+            <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
+              ({confirmedCtx.length})
+            </span>
+          </span>
+          <ChevronDown
+            className={`h-4 w-4 text-[#94A8CE] transition-transform ${
+              mobileOpenGroups.confirmedCtx ? "rotate-180" : ""
+            }`}
+            aria-hidden="true"
+          />
+        </button>
+        <h3 className="hidden sm:flex text-sm font-semibold text-white items-center gap-2">
           <Info className="h-4 w-4 text-[#4ADE80]" aria-hidden="true" />
           Confirmed context facts
           <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
             ({confirmedCtx.length})
           </span>
         </h3>
-        {confirmedCtx.length > 0 ? (
-          <div className="space-y-2.5">
-            {confirmedCtx.map((pt, idx) => renderPointCard(pt, "context_fact", idx))}
-          </div>
-        ) : (
-          <p className="rounded-xl border border-dashed border-white/15 bg-[#070F26]/55 px-4 py-3 text-xs text-[#94A8CE]">
-            No business or client context facts stated in the request.
-          </p>
-        )}
+        <div className={mobileOpenGroups.confirmedCtx ? "block" : "hidden sm:block"}>
+          {confirmedCtx.length > 0 ? (
+            <div className="space-y-2.5">
+              {confirmedCtx.map((pt, idx) => renderPointCard(pt, "context_fact", idx))}
+            </div>
+          ) : (
+            <p className="rounded-xl border border-dashed border-white/15 bg-[#070F26]/55 px-4 py-3 text-xs text-[#94A8CE]">
+              No business or client context facts stated in the request.
+            </p>
+          )}
+        </div>
       </div>
 
       {/* Group 3: Unclear */}
@@ -651,33 +717,55 @@ export function PointCardsSection({
         onMouseEnter={() => onHoverGroup?.("unclear")}
         onMouseLeave={() => onHoverGroup?.(null)}
       >
-        <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={mobileOpenGroups.unclear}
+          onClick={() => toggleMobileGroup("unclear")}
+          className="sm:hidden w-full flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#070F26]/70 px-3.5 py-2.5 text-left text-sm font-semibold text-white cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <HelpCircle className="h-4 w-4 text-[#FBBF24]" aria-hidden="true" />
+            Unclear
+            <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
+              ({openUnclearPoints.length})
+            </span>
+          </span>
+          <ChevronDown
+            className={`h-4 w-4 text-[#94A8CE] transition-transform ${
+              mobileOpenGroups.unclear ? "rotate-180" : ""
+            }`}
+            aria-hidden="true"
+          />
+        </button>
+        <h3 className="hidden sm:flex text-sm font-semibold text-white items-center gap-2">
           <HelpCircle className="h-4 w-4 text-[#FBBF24]" aria-hidden="true" />
           Unclear
           <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
             ({openUnclearPoints.length})
           </span>
         </h3>
-        {openUnclearPoints.length > 0 ? (
-          <div className="space-y-2.5">
-            {openUnclearPoints.map((pt, idx) => renderPointCard(pt, "unclear", idx))}
-          </div>
-        ) : (
-          <p className="rounded-xl border border-dashed border-white/15 bg-[#070F26]/55 px-4 py-3 text-xs text-[#94A8CE]">
-            No open vague or unverified items flagged.
-          </p>
-        )}
-
-        {resolvedUnclearPoints.length > 0 && (
-          <details className="rounded-xl border border-[#22C55E]/25 bg-[#051412]/50 px-3.5 py-2.5">
-            <summary className="cursor-pointer text-xs font-semibold text-[#86EFAC] select-none">
-              Resolved ({resolvedUnclearPoints.length})
-            </summary>
-            <div className="mt-2.5 space-y-2.5">
-              {resolvedUnclearPoints.map((pt, idx) => renderPointCard(pt, "unclear", idx))}
+        <div className={mobileOpenGroups.unclear ? "space-y-2.5" : "hidden sm:block sm:space-y-2.5"}>
+          {openUnclearPoints.length > 0 ? (
+            <div className="space-y-2.5">
+              {openUnclearPoints.map((pt, idx) => renderPointCard(pt, "unclear", idx))}
             </div>
-          </details>
-        )}
+          ) : (
+            <p className="rounded-xl border border-dashed border-white/15 bg-[#070F26]/55 px-4 py-3 text-xs text-[#94A8CE]">
+              No open vague or unverified items flagged.
+            </p>
+          )}
+
+          {resolvedUnclearPoints.length > 0 && (
+            <details className="rounded-xl border border-[#22C55E]/25 bg-[#051412]/50 px-3.5 py-2.5">
+              <summary className="cursor-pointer text-xs font-semibold text-[#86EFAC] select-none">
+                Resolved ({resolvedUnclearPoints.length})
+              </summary>
+              <div className="mt-2.5 space-y-2.5">
+                {resolvedUnclearPoints.map((pt, idx) => renderPointCard(pt, "unclear", idx))}
+              </div>
+            </details>
+          )}
+        </div>
       </div>
 
       {/* Group 4: Potential missing decisions */}
@@ -686,13 +774,34 @@ export function PointCardsSection({
         onMouseEnter={() => onHoverGroup?.("missing")}
         onMouseLeave={() => onHoverGroup?.(null)}
       >
-        <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={mobileOpenGroups.missing}
+          onClick={() => toggleMobileGroup("missing")}
+          className="sm:hidden w-full flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#070F26]/70 px-3.5 py-2.5 text-left text-sm font-semibold text-white cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 text-[#FB7185]" aria-hidden="true" />
+            Missing
+            <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
+              ({missingDecisions.length})
+            </span>
+          </span>
+          <ChevronDown
+            className={`h-4 w-4 text-[#94A8CE] transition-transform ${
+              mobileOpenGroups.missing ? "rotate-180" : ""
+            }`}
+            aria-hidden="true"
+          />
+        </button>
+        <h3 className="hidden sm:flex text-sm font-semibold text-white items-center gap-2">
           <AlertCircle className="h-4 w-4 text-[#FB7185]" aria-hidden="true" />
           Potential missing decisions (from checklist, not stated by client)
           <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
             ({missingDecisions.length})
           </span>
         </h3>
+        <div className={mobileOpenGroups.missing ? "space-y-2.5" : "hidden sm:block sm:space-y-2.5"}>
         {missingDecisions.length > 0 ? (
           <div className="space-y-2.5">
             {missingDecisions.map((d, idx) => {
@@ -1080,6 +1189,7 @@ export function PointCardsSection({
             })}
           </div>
         )}
+        </div>
       </div>
     </section>
   );

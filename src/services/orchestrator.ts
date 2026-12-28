@@ -1848,7 +1848,7 @@ export async function runAnalysis(
           failedChunks.push(chunk);
           pushStep({
             tool: "extractPoints",
-            summary: `Section ${i + 1} of ${chunks.length} failed (${formatFallbackReason(err)}) — keeping other verified sections`,
+            summary: `Section ${i + 1} of ${chunks.length} could not be analysed — keeping other verified sections`,
             elapsedMs: Math.max(1, Math.round(performance.now() - t3)),
             status: "warn",
           });
@@ -1869,8 +1869,8 @@ export async function runAnalysis(
         partialResult = true;
         partialWarning =
           failedChunks.length > 0
-            ? `${chunks.length - failedChunks.length} of ${chunks.length} sections analysed. ${failedChunks.length} section${failedChunks.length === 1 ? "" : "s"} could not be analysed (${formatFallbackReason(lastChunkErr)}).`
-            : "Part of the response was cut off (token limit). Showing all verified points recovered.";
+            ? `${chunks.length - failedChunks.length} of ${chunks.length} sections analysed. ${failedChunks.length} section${failedChunks.length === 1 ? "" : "s"} could not be analysed.`
+            : "Part of the response was cut off. Showing all verified points recovered.";
       }
     }
   } catch (err) {
@@ -1885,21 +1885,23 @@ export async function runAnalysis(
       const waitSeconds = err.retryAfterSeconds ?? 15;
       pushStep({
         tool: "extractPoints",
-        summary: `Rate limit (429) hit — waiting ${waitSeconds}s before falling back`,
-        detail: reason,
+        summary: `Rate limit reached — waiting ${waitSeconds}s before falling back`,
+        detail: "Live AI is temporarily busy.",
         elapsedMs: Math.max(1, Math.round(performance.now() - t3)),
         status: "warn",
       });
-      await callbacks.onRateLimitWait(waitSeconds, reason);
+      await callbacks.onRateLimitWait(waitSeconds, "Live AI is temporarily busy.");
     } else {
       pushStep({
         tool: "extractPoints",
         summary: isSimulated
           ? "Demo mode active — switching to rule-based fallback (no AI call made)"
           : is429
-            ? "Rate limit (429) hit — switching to rule-based fallback mode"
-            : `Extraction call failed after retry (${reason}) — switching to rule-based fallback mode`,
-        detail: reason,
+            ? "Rate limit reached — switching to limited rule-based results"
+            : "Live AI is unavailable — switching to limited rule-based results",
+        detail: isSimulated
+          ? reason
+          : "Live AI is unavailable. Showing limited rule-based results.",
         elapsedMs: Math.max(1, Math.round(performance.now() - t3)),
         status: isSimulated ? "warn" : "error",
       });

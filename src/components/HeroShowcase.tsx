@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import {
   ArrowRight,
   Database,
@@ -7,7 +8,11 @@ import {
   Star,
   Zap,
 } from "lucide-react";
-import { RobotMascot3D, type RobotMood } from "./RobotMascot3D.tsx";
+import type { RobotMood } from "./RobotMascot3D.tsx";
+
+const RobotMascot3D = lazy(() =>
+  import("./RobotMascot3D.tsx").then((m) => ({ default: m.RobotMascot3D })),
+);
 
 interface HeroShowcaseProps {
   robotMood: RobotMood;
@@ -99,11 +104,20 @@ export function HeroShowcase({
 
         {/* RIGHT SIDE: Exact IMAGE 1 Robot Character & Floating Dashboard Composition */}
         <div className="lg:col-span-7 relative flex items-center justify-center lg:-mr-4">
-          <RobotMascot3D
-            mood={robotMood}
-            size="hero"
-            onActionClick={onJumpToWorkspace}
-          />
+          <Suspense
+            fallback={
+              <div
+                aria-hidden="true"
+                className="w-full max-w-[540px] aspect-[892/726] rounded-3xl bg-[#07142D]/50 animate-pulse"
+              />
+            }
+          >
+            <RobotMascot3D
+              mood={robotMood}
+              size="hero"
+              onActionClick={onJumpToWorkspace}
+            />
+          </Suspense>
         </div>
       </div>
 

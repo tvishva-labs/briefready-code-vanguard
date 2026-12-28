@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -30,8 +30,12 @@ import { PointCardsSection } from "./components/PointCardsSection.tsx";
 import { PrintableBriefReport } from "./components/PrintableBriefReport.tsx";
 import { RankedQuestionsPanel } from "./components/RankedQuestionsPanel.tsx";
 import { ReadinessCard } from "./components/ReadinessCard.tsx";
-import { RobotMascot3D, type RobotMood } from "./components/RobotMascot3D.tsx";
+import type { RobotMood } from "./components/RobotMascot3D.tsx";
 import { TestLabTab } from "./components/TestLabTab.tsx";
+
+const RobotMascot3D = lazy(() =>
+  import("./components/RobotMascot3D.tsx").then((m) => ({ default: m.RobotMascot3D })),
+);
 import { useAuth } from "./context/AuthContext.tsx";
 import { CATEGORY_LABELS } from "./data/checklist.ts";
 import { GUEST_ANALYSIS_LIMIT } from "./data/limits.ts";
@@ -134,6 +138,7 @@ export default function App() {
 
   const inputSectionRef = useRef<HTMLElement | null>(null);
   const replySectionRef = useRef<HTMLDivElement | null>(null);
+  const mobileSummaryRef = useRef<HTMLDivElement | null>(null);
   const inFlightRef = useRef(false);
   const saveInFlightRef = useRef(false);
   const replyInFlightRef = useRef(false);
@@ -374,6 +379,11 @@ export default function App() {
       );
 
       setAgentState(result);
+      if (result.status === "complete" && typeof window !== "undefined" && window.innerWidth < 640) {
+        window.setTimeout(() => {
+          mobileSummaryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 80);
+      }
       const madeLiveCall = getAiCallCount() > callsBefore;
       if (madeLiveCall && result.dataSource === "live") {
         startCooldown(LIVE_COOLDOWN_SECONDS);
@@ -418,6 +428,11 @@ export default function App() {
         selectedSample.savedConflicts,
       );
       setAgentState(result);
+      if (result.status === "complete" && typeof window !== "undefined" && window.innerWidth < 640) {
+        window.setTimeout(() => {
+          mobileSummaryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 80);
+      }
       setSaveStatus("idle");
       lastSavedSigRef.current = null;
       lastSavedHistCountRef.current = 0;
@@ -1072,16 +1087,6 @@ export default function App() {
                         <span className="text-xs text-[#94A8CE] tabular-nums">
                           {requestText.length} / {MAX_REQUEST_CHARS} characters
                         </span>
-
-                        <label className="inline-flex items-center gap-2 text-xs text-[#C2CEE8] cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={simulateFailure}
-                            onChange={(e) => setSimulateFailure(e.target.checked)}
-                            className="h-4 w-4 rounded border-white/25 bg-[#070E20] accent-[#F43F5E]"
-                          />
-                          <span>Simulate API failure (demo fallback)</span>
-                        </label>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2.5">
@@ -1174,11 +1179,20 @@ export default function App() {
 
                   {/* Right: Live 3D Robot Companion + Live Agentic Activity Indicator */}
                   <div className="lg:col-span-4 flex flex-col items-center gap-3 border-t lg:border-t-0 lg:border-l border-white/10 pt-5 lg:pt-0 lg:pl-6">
-                    <RobotMascot3D
-                      mood={robotMood}
-                      size="compact"
-                      statusLabel={robotStatusLabel}
-                    />
+                    <Suspense
+                      fallback={
+                        <div
+                          aria-hidden="true"
+                          className="h-32 w-32 rounded-2xl bg-[#07142D]/50 animate-pulse"
+                        />
+                      }
+                    >
+                      <RobotMascot3D
+                        mood={robotMood}
+                        size="compact"
+                        statusLabel={robotStatusLabel}
+                      />
+                    </Suspense>
                     <div className="w-full">
                       <AgentActivityPanel
                         isAnalysing={isAnalysing || isUpdatingReply}
@@ -1221,10 +1235,10 @@ export default function App() {
                   <Clock className="mt-0.5 h-4 w-4 text-[#FB7185] shrink-0" aria-hidden="true" />
                   <div>
                     <span className="font-semibold">
-                      Rate limit reached (429). Waiting {rateLimitInfo.remaining}s before falling back to limited rule-based mode.
+                      Rate limit reached. Waiting {rateLimitInfo.remaining}s before falling back to limited rule-based results.
                     </span>
                     <span className="block text-xs mt-0.5 text-[#FDA4AF] tabular-nums">
-                      {rateLimitInfo.message} Analyse is disabled until the countdown ends.
+                      Analyse is disabled until the countdown ends.
                     </span>
                   </div>
                 </div>
@@ -1275,38 +1289,43 @@ export default function App() {
                             </span>
                           </>
                         ) : (
-                          <>
-                            <span className="font-semibold">
-                              AI extraction unavailable. Limited rule-based mode. It cannot extract requirements like the AI workflow.
-                            </span>
-                            {agentState.fallbackReason && (
-                              <span className="block text-xs mt-0.5 text-[#FDE68A]/85">
-                                Reason: {agentState.fallbackReason}
-                              </span>
-                            )}
-                          </>
+                          <span className="font-semibold">
+                            Live AI is unavailable. Showing limited rule-based results.
+                          </span>
                         )}
                       </div>
                     </div>
-                    {isDemoFallback ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleTurnOffDemoAndRetry()}
-                        disabled={isAnalysing || !requestText.trim()}
-                        className="rounded-full border border-[#FBBF24]/60 bg-[#FBBF24]/20 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#FBBF24]/30 disabled:opacity-45 cursor-pointer shrink-0"
-                      >
-                        Turn off demo mode and retry
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void handleAnalyse()}
-                        disabled={isAnalyseBlocked}
-                        className="rounded-full border border-[#FBBF24]/60 bg-[#FBBF24]/20 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#FBBF24]/30 disabled:opacity-45 cursor-pointer shrink-0"
-                      >
-                        Retry
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {!isDemoFallback && hasSavedResultForCurrentText && (
+                        <button
+                          type="button"
+                          onClick={() => void handleUseSavedResult()}
+                          disabled={isAnalysing}
+                          className="rounded-full border border-[#00F5D4]/60 bg-[#00F5D4]/15 px-3.5 py-1.5 text-xs font-medium text-[#CCFBF1] hover:bg-[#00F5D4]/25 disabled:opacity-45 cursor-pointer"
+                        >
+                          Use saved result
+                        </button>
+                      )}
+                      {isDemoFallback ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleTurnOffDemoAndRetry()}
+                          disabled={isAnalysing || !requestText.trim()}
+                          className="rounded-full border border-[#FBBF24]/60 bg-[#FBBF24]/20 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#FBBF24]/30 disabled:opacity-45 cursor-pointer"
+                        >
+                          Turn off demo mode and retry
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleAnalyse()}
+                          disabled={isAnalyseBlocked}
+                          className="rounded-full border border-[#FBBF24]/60 bg-[#FBBF24]/20 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#FBBF24]/30 disabled:opacity-45 cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })()}
@@ -1525,6 +1544,55 @@ export default function App() {
                 </div>
               )}
 
+              {/* Mobile (<640px) post-analysis summary card */}
+              {!isAnalysing && agentState?.status === "complete" && (() => {
+                const openConflicts = (agentState.issues ?? []).filter(
+                  (i) => i.status === "open" && i.type === "contradiction",
+                ).length;
+                const topQuestions = agentState.questions.slice(0, 3);
+                return (
+                  <section
+                    ref={mobileSummaryRef}
+                    aria-label="Mobile analysis summary"
+                    className="sm:hidden glass-panel rounded-2xl p-4 space-y-3 scroll-mt-20 animate-card-in"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <p className="text-[11px] uppercase tracking-wider text-[#94A8CE]">Readiness</p>
+                        <p className="text-2xl font-bold text-[#00F5D4] tabular-nums">
+                          {agentState.readiness.score}%
+                        </p>
+                        <p className="text-xs text-[#E2ECFF]">{agentState.readiness.verdict}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-[11px] uppercase tracking-wider text-[#94A8CE]">Open conflicts</p>
+                        <p
+                          className={`text-2xl font-bold tabular-nums ${
+                            openConflicts > 0 ? "text-[#FB7185]" : "text-[#4ADE80]"
+                          }`}
+                        >
+                          {openConflicts}
+                        </p>
+                      </div>
+                    </div>
+                    {topQuestions.length > 0 && (
+                      <div className="border-t border-white/10 pt-2.5 space-y-1.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#94A8CE]">
+                          Top {topQuestions.length} questions
+                        </p>
+                        <ol className="space-y-1.5 list-decimal list-inside text-xs text-[#E2ECFF]">
+                          {topQuestions.map((q) => (
+                            <li key={q.id} className="leading-snug">
+                              {q.question}
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
+                  </section>
+                );
+              })()}
+
               {/* Full two-column workspace after analysis */}
               {!isAnalysing && agentState?.status === "complete" && (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1643,6 +1711,7 @@ export default function App() {
           {activeTab === "test-lab" && (
             <TestLabTab
               simulateFailure={simulateFailure}
+              onToggleSimulateFailure={setSimulateFailure}
               isGuest={isGuest}
               onRequireSignIn={() => openGuestLimitPopup("test_lab_live")}
             />

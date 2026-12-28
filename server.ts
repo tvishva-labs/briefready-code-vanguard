@@ -426,14 +426,7 @@ function parseCategory(raw: unknown): ProjectCategory | null {
   return null;
 }
 
-const API_KEY = process.env.praveen || process.env.GEMINI_API_KEY || process.env.final;
-const API_KEY_SOURCE = process.env.praveen
-  ? "praveen"
-  : process.env.GEMINI_API_KEY
-    ? "GEMINI_API_KEY"
-    : process.env.final
-      ? "final"
-      : "none";
+const API_KEY = process.env.GEMINI_API_KEY;
 
 const ai = new GoogleGenAI({
   apiKey: API_KEY,
@@ -650,15 +643,16 @@ function extractRetryAfterSeconds(err: unknown, fallback = 15): number {
 
 function classifyGeminiError(
   err: unknown,
+  hasBackend = Boolean(API_KEY),
 ): { status: number; code: string; message: string; retryable: boolean; retryAfterSeconds?: number } {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
   console.error("Gemini request failed:", msg.slice(0, 300));
-  if (!API_KEY) {
+  if (!hasBackend) {
     return {
       status: 503,
       code: "MISSING_API_KEY",
-      message: "GEMINI_API_KEY is not configured in Settings > Secrets.",
+      message: "Live AI is unavailable right now.",
       retryable: false,
     };
   }
@@ -684,7 +678,7 @@ function classifyGeminiError(
     return {
       status: 403,
       code: "API_KEY_ERROR",
-      message: "API key rejected by Gemini. Check Settings > Secrets.",
+      message: "Live AI is unavailable right now.",
       retryable: false,
     };
   }
@@ -1030,7 +1024,6 @@ export async function createApp(options?: CreateAppOptions) {
       ok: true,
       model: MODEL,
       configured: Boolean(API_KEY),
-      keySource: API_KEY_SOURCE,
     });
   });
 
@@ -1113,7 +1106,7 @@ export async function createApp(options?: CreateAppOptions) {
     }
     if (!hasGeminiBackend) {
       res.status(503).json({
-        error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
+        error: "Live AI is unavailable right now.",
         code: "MISSING_API_KEY",
         retryable: false,
       });
@@ -1299,7 +1292,7 @@ export async function createApp(options?: CreateAppOptions) {
         ...(outcome.truncated ? { truncated: true, salvagedCount: outcome.salvagedCount } : {}),
       });
     } catch (err) {
-      const info = classifyGeminiError(err);
+      const info = classifyGeminiError(err, hasGeminiBackend);
       res.status(info.status).json({
         error: info.message,
         code: info.code,
@@ -1336,7 +1329,7 @@ export async function createApp(options?: CreateAppOptions) {
     }
     if (!hasGeminiBackend) {
       res.status(503).json({
-        error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
+        error: "Live AI is unavailable right now.",
         code: "MISSING_API_KEY",
         retryable: false,
       });
@@ -1421,7 +1414,7 @@ export async function createApp(options?: CreateAppOptions) {
 
       res.json(validated);
     } catch (err) {
-      const info = classifyGeminiError(err);
+      const info = classifyGeminiError(err, hasGeminiBackend);
       res.status(info.status).json({
         error: info.message,
         code: info.code,
@@ -1450,7 +1443,7 @@ export async function createApp(options?: CreateAppOptions) {
     }
     if (!hasGeminiBackend) {
       res.status(503).json({
-        error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
+        error: "Live AI is unavailable right now.",
         code: "MISSING_API_KEY",
         retryable: false,
       });
@@ -1525,7 +1518,7 @@ export async function createApp(options?: CreateAppOptions) {
 
       res.json(validated);
     } catch (err) {
-      const info = classifyGeminiError(err);
+      const info = classifyGeminiError(err, hasGeminiBackend);
       res.status(info.status).json({
         error: info.message,
         code: info.code,
@@ -1556,7 +1549,7 @@ export async function createApp(options?: CreateAppOptions) {
     }
     if (!hasGeminiBackend) {
       res.status(503).json({
-        error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
+        error: "Live AI is unavailable right now.",
         code: "MISSING_API_KEY",
         retryable: false,
       });
@@ -1642,7 +1635,7 @@ export async function createApp(options?: CreateAppOptions) {
 
       res.json(validated);
     } catch (err) {
-      const info = classifyGeminiError(err);
+      const info = classifyGeminiError(err, hasGeminiBackend);
       res.status(info.status).json({
         error: info.message,
         code: info.code,

@@ -14,6 +14,248 @@ import type {
   SubFieldState,
 } from "../types.ts";
 
+function splitSourceSentences(text: string): string[] {
+  return text
+    .split(/(?<=[.!?।])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function findSentenceQuote(
+  sources: QuoteSource[],
+  regex: RegExp,
+  decisionId: ChecklistId,
+): IssueEvidenceQuote | null {
+  for (const src of sources) {
+    if (!src.text) continue;
+    const sentences = splitSourceSentences(src.text);
+    for (const sentence of sentences) {
+      if (!regex.test(sentence)) continue;
+      const verified = verifyQuoteAcrossSources(sentence, [src]);
+      if (!verified) continue;
+      const replyNumber = src.sourceId.startsWith("reply-")
+        ? Number(src.sourceId.replace("reply-", "")) || undefined
+        : undefined;
+      return {
+        quote: verified.matchedQuote,
+        sourceType: src.sourceId.startsWith("reply-") ? "reply" : "request",
+        sourceId: src.sourceId,
+        sourceLabel: src.sourceLabel,
+        decisionId,
+        replyNumber,
+      };
+    }
+  }
+  return findSnippetQuote(sources, regex, decisionId);
+}
+
+function findAllMatchingSentences(
+  sources: QuoteSource[],
+  decisionId: ChecklistId,
+): Array<{ quote: IssueEvidenceQuote; text: string }> {
+  const out: Array<{ quote: IssueEvidenceQuote; text: string }> = [];
+  for (const src of sources) {
+    if (!src.text) continue;
+    const sentences = splitSourceSentences(src.text);
+    for (const sentence of sentences) {
+      const verified = verifyQuoteAcrossSources(sentence, [src]);
+      if (!verified) continue;
+      const replyNumber = src.sourceId.startsWith("reply-")
+        ? Number(src.sourceId.replace("reply-", "")) || undefined
+        : undefined;
+      out.push({
+        text: sentence,
+        quote: {
+          quote: verified.matchedQuote,
+          sourceType: src.sourceId.startsWith("reply-") ? "reply" : "request",
+          sourceId: src.sourceId,
+          sourceLabel: src.sourceLabel,
+          decisionId,
+          replyNumber,
+        },
+      });
+    }
+  }
+  return out;
+}
+
+interface ParsedBudget {
+  value: number;
+  currency: string;
+  raw: string;
+}
+
+function parseSingleBudgetFromSentence(sentence: string): ParsedBudget | null {
+  // Skip explicit budget ranges like "₹15,000 to ₹25,000", "between 10k and 20k", "Rs 20k-30k".
+  const isRange =
+    /\bbetween\s+(?:₹|rs\.?|inr|\$|usd|€|£)?\s*\d[\d,]*(?:\.\d+)?\s*(?:k|lakhs?|lacs?|crores?|rupees?|dollars?|euros?|pounds?)?\s+and\s+(?:₹|rs\.?|inr|\$|usd|€|£)?\s*\d/i.test(
+      sentence,
+    ) ||
+    /(?:₹|rs\.?|inr|\$|usd|€|£)?\s*\d[\d,]*(?:\.\d+)?\s*(?:k|lakhs?|lacs?|crores?)?\s*(?:to|[-–—])\s*(?:₹|rs\.?|inr|\$|usd|€|£)?\s*\d[\d,]*(?:\.\d+)?\s*(?:k|lakhs?|lacs?|crores?|rupees?|dollars?|euros?|pounds?)/i.test(
+      sentence,
+    );
+  if (isRange) return null;
+
+  // Skip phase-2 / future / per-item pricing unless it's clearly a project budget.
+  if (
+    /\b(?:phase\s*2|phase\s*two|v2|version\s*2|second\s+phase|next\s+phase|per\s+(?:month|year|item|kg|order|unit)|\/month|\/mo|\/yr|shipping\s+fee|delivery\s+fee|delivery\s+charge|cake\s+price)\b/i.test(
+      sentence,
+    )
+  ) {
+    return null;
+  }
+
+  const hasBudgetCue =
+    /\b(?:budget|spend|spending|afford|cost|maximum|max|limit|cap|around|about|roughly|under|below|up\s+to|allocated|set\s+aside|total|build|project|website|site|app|store)\b/i.test(
+      sentence,
+    );
+  if (!hasBudgetCue) return null;
+
+  const amountRegex =
+    /(?:(₹|rs\.?|inr|\$|usd|€|eur|£|gbp)\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?|\b(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?\s*(rupees?|inr|dollars?|usd|euros?|eur|pounds?|gbp)\b|\bbudget\b[^.!?\n\d]{0,25}(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?)/i;
+  const m = sentence.match(amountRegex);
+  if (!m) return null;
+
+  const rawCurrency = (m[1] || m[6] || "").toLowerCase();
+  const numStr = (m[2] || m[4] || m[7] || "").replace(/,/g, "");
+  const multStr = (m[3] || m[5] || m[8] || "").toLowerCase();
+  const base = Number(numStr);
+  if (!Number.isFinite(base) || base <= 0) return null;
+
+  let mult = 1;
+  if (multStr === "k") mult = 1000;
+  else if (multStr.startsWith("lakh") || multStr.startsWith("lac")) mult = 100000;
+  else if (multStr.startsWith("crore")) mult = 10000000;
+
+  let currency = "GENERIC";
+  if (/^(₹|rs\.?|inr|rupees?)$/.test(rawCurrency)) currency = "INR";
+  else if (/^(\$|usd|dollars?)$/.test(rawCurrency)) currency = "USD";
+  else if (/^(€|eur|euros?)$/.test(rawCurrency)) currency = "EUR";
+  else if (/^(£|gbp|pounds?)$/.test(rawCurrency)) currency = "GBP";
+
+  return { value: Math.round(base * mult), currency, raw: m[0].trim() };
+}
+
+const MONTH_MAP: Record<string, number> = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
+
+interface ParsedDeadlineDate {
+  month: number;
+  day: number;
+  year?: number;
+  raw: string;
+}
+
+function parseDeadlineDateFromSentence(sentence: string): ParsedDeadlineDate | null {
+  // Compatible case: a later phase-2 / v2 / second-phase date MUST NOT be flagged as contradicting launch.
+  if (
+    /\b(?:phase\s*2|phase\s*two|v2|version\s*2|second\s+phase|next\s+phase|later\s+phase|follow[\s-]?up|after\s+launch|post[\s-]?launch|since\s+\d{4}|established|founded|booked\s+for\s+\d+\s+years?)\b/i.test(
+      sentence,
+    )
+  ) {
+    return null;
+  }
+
+  const hasDeadlineCue =
+    /\b(?:deadline|launch|live|deliver|delivery|finish|complete|ready|release|due|target|go[\s-]?live|submit|ship|by|before|on|until|must\s+be\s+done)\b/i.test(
+      sentence,
+    );
+  if (!hasDeadlineCue) return null;
+
+  const monthNames =
+    "january|february|march|april|may|june|july|august|september|sept|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec";
+
+  // ISO YYYY-MM-DD
+  const iso = sentence.match(/\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { year, month, day, raw: iso[0] };
+    }
+  }
+
+  // Month DD[, YYYY] e.g. "May 15, 2027" or "June 1"
+  const mdy = sentence.match(new RegExp(`\\b(${monthNames})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(20\\d{2}))?\\b`, "i"));
+  if (mdy) {
+    const month = MONTH_MAP[mdy[1].toLowerCase()];
+    const day = Number(mdy[2]);
+    const year = mdy[3] ? Number(mdy[3]) : undefined;
+    if (month && day >= 1 && day <= 31) {
+      return { month, day, year, raw: mdy[0] };
+    }
+  }
+
+  // DD Month[ YYYY] e.g. "15 May 2027" or "10th June"
+  const dmy = sentence.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${monthNames})\\.?(?:,?\\s+(20\\d{2}))?\\b`, "i"));
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = MONTH_MAP[dmy[2].toLowerCase()];
+    const year = dmy[3] ? Number(dmy[3]) : undefined;
+    if (month && day >= 1 && day <= 31) {
+      return { month, day, year, raw: dmy[0] };
+    }
+  }
+
+  // DD/MM/YYYY
+  const slash = sentence.match(/\b(\d{1,2})\/(\d{1,2})\/(20\d{2})\b/);
+  if (slash) {
+    const first = Number(slash[1]);
+    const second = Number(slash[2]);
+    const year = Number(slash[3]);
+    if (first >= 1 && first <= 31 && second >= 1 && second <= 31) {
+      const month = first > 12 ? second : second > 12 ? first : second;
+      const day = first > 12 ? first : second > 12 ? second : first;
+      return { year, month, day, raw: slash[0] };
+    }
+  }
+
+  return null;
+}
+
+function datesConflict(a: ParsedDeadlineDate, b: ParsedDeadlineDate): boolean {
+  if (a.month !== b.month || a.day !== b.day) return true;
+  if (a.year && b.year && a.year !== b.year) return true;
+  return false;
+}
+
+const NO_LOGIN_REGEX =
+  /\b(?:no\s+(?:user\s+|customer\s+|member\s+)?(?:logins?|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?|(?:don'?t|do\s+not)\s+(?:need|want|require)\s+(?:any\s+)?(?:user\s+|customer\s+|member\s+)?(?:logins?|accounts?|sign[\s-]?in)|without\s+(?:any\s+)?(?:user\s+|customer\s+|member\s+)?(?:logins?|accounts?|sign[\s-]?in|authentication)|(?:login|sign[\s-]?in|accounts?)\s+(?:is|are)\s+not\s+(?:needed|required))\b/i;
+
+const VISITOR_NO_LOGIN_ADMIN_ONLY_REGEX =
+  /\bno\s+(?:login|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?\s+for\s+(?:visitors?|guests?|public|browsers?|readers?|customers?)\b/i;
+
+const ADMIN_LOGIN_ONLY_REGEX =
+  /\b(?:only\s+(?:an?\s+)?(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in|panel|portal)|(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in)\s+only)\b/i;
+
+const MEMBER_LOGIN_REGEX =
+  /\b(?:members?[\s-]only(?:\s+access|\s+area|\s+pages?)?|require\s+(?:users?\s+|members?\s+|customers?\s+)?(?:to\s+)?(?:log\s?in|sign\s?in)|mandatory\s+login|(?:each|every|all)\s+(?:user|customer|member|visitor|client|buyer)s?\s+(?:should|must|will|needs?\s+to|can|has\s+to)\s+(?:have\s+|create\s+|register\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|(?:users?|members?|customers?|buyers?)\s+(?:must|should|need\s+to|have\s+to|will|can)\s+(?:sign\s?in|log\s?in|sign\s?up|create\s+(?:an?\s+)?accounts?|have\s+(?:an?\s+)?accounts?)|own\s+account\s+and\s+password|(?:user|customer|member)\s+accounts?\s+(?:with|and)\s+(?:passwords?|logins?|sign[\s-]?in)|create\s+(?:an?\s+)?accounts?|user\s+profiles?|sign\s?up\s+and\s+(?:log|sign)\s?in|accounts?\s+with\s+passwords?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync)\b/i;
+
+const NO_COD_REGEX =
+  /\b(?:no|without|don'?t\s+(?:need|want|offer|accept|allow|support)|do\s+not\s+(?:need|want|offer|accept|allow|support)|disable|remove)\s+(?:any\s+)?(?:cash[\s-]on[\s-]delivery|cod)\b|\b(?:cash[\s-]on[\s-]delivery|cod)\s+(?:is\s+|are\s+)?(?:not\s+(?:allowed|accepted|offered|available|supported|needed|required))\b/i;
+
+const YES_COD_REGEX =
+  /(?<!n't\s)(?<!not\s)(?<!no\s)(?<!without\s)\b(?:(?:allow|accept|offer|enable|include|need|want|support|require|provide)\s+(?:cash[\s-]on[\s-]delivery|cod)|(?:cash[\s-]on[\s-]delivery|cod)\s+(?:is\s+|are\s+)?(?:required|mandatory|needed|must\s+be\s+available|should\s+be\s+(?:available|offered|allowed|enabled))|(?:customers?|buyers?|users?)\s+(?:must|should|can|need\s+to)\s+(?:pay\s+)?(?:via\s+|by\s+|with\s+)?(?:cash[\s-]on[\s-]delivery|cod))\b/i;
+
+const NO_RETURNS_REGEX =
+  /\b(?:no\s+returns?(?:\s+(?:policy|allowed|accepted))?|no\s+refunds?\s+or\s+returns?|returns?\s+(?:are\s+)?not\s+(?:allowed|accepted|permitted|available)|(?:don'?t|do\s+not)\s+(?:allow|accept|offer)\s+(?:any\s+)?returns?|non[\s-]?returnable|all\s+sales\s+(?:are\s+)?final|without\s+(?:any\s+)?returns?)\b/i;
+
+const YES_RETURNS_DAYS_REGEX =
+  /(?<!n't\s)(?<!not\s)(?<!no\s)\b(?:(?:returns?|refunds?)\s+(?:are\s+)?(?:allowed|accepted|available|possible|permitted)\s+(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:allow|accept|offer|support)\s+(?:easy\s+|free\s+)?returns?\s+(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:can|may|should\s+be\s+able\s+to)\s+return\s+[^.!?\n]{0,30}(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:easy|free|\d+[\s-]?days?)\s+returns?(?:\s+policy)?|\breturn\s+(?:policy\s+)?(?:of\s+|within\s+)\d+\s*(?:days?|weeks?))\b/i;
+
 function findSnippetQuote(
   sources: QuoteSource[],
   regex: RegExp,
@@ -295,49 +537,7 @@ export function detectDeterministicIssues(
       );
     }
 
-    // 3. No login vs mandatory member-only / user account & password access
-    // Compatible case: "No login for visitors, only an admin login" MUST NOT be flagged.
-    const noLoginQ = findSnippetQuote(
-      sources,
-      /\b(?:no\s+(?:user\s+|customer\s+)?(?:logins?|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?|(?:don'?t|do\s+not)\s+need\s+(?:any\s+)?(?:user\s+)?(?:logins?|accounts?|sign[\s-]?in)|without\s+(?:any\s+)?(?:user\s+)?(?:logins?|accounts?|sign[\s-]?in|authentication))\b/i,
-      "pages",
-    );
-    const visitorOnlyNoLoginAdminOnly =
-      /\bno\s+(?:login|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?\s+for\s+(?:visitors?|guests?|public|browsers?|readers?)\b/i.test(
-        combined,
-      ) &&
-      /\bonly\s+(?:an?\s+)?(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in|panel|portal)\b/i.test(
-        combined,
-      );
-    const memberOnlyQ = findSnippetQuote(
-      sources,
-      /\b(?:members?[\s-]only(?:\s+access|\s+area|\s+pages?)?|require\s+(?:users?\s+to\s+)?log\s?in|mandatory\s+login|(?:each|every|all)\s+(?:user|customer|member|visitor|client)s?\s+(?:should|must|will|needs?\s+to|can)\s+(?:have\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|own\s+account\s+and\s+password|(?:user|customer|member)\s+accounts?\s+(?:with|and)\s+(?:passwords?|logins?|sign[\s-]?in)|create\s+(?:an?\s+)?accounts?\s+(?:and|to)\s+log\s?in|sign\s?up\s+and\s+log\s?in|accounts?\s+with\s+passwords?)\b/i,
-      "pages",
-    );
-    if (noLoginQ && memberOnlyQ && !visitorOnlyNoLoginAdminOnly) {
-      detected.push(
-        mergeIssueStatus(
-          makeIssue({
-            id: "det-web-nologin-vs-memberonly",
-            type: "contradiction",
-            severity: "blocking",
-            relationType: "conflicts_with",
-            involvedDecisionIds: ["pages"],
-            evidenceQuotes: [noLoginQ, memberOnlyQ],
-            plainLanguageExplanation: "The request excludes user login while also requiring member-only access or individual user accounts.",
-            whyItMatters: "User accounts require authentication, password reset, and protected session handling.",
-            clarificationQuestion: "Should the site have no user login at all, or do you need individual accounts with passwords?",
-            labelA: "No login (all public)",
-            labelB: "User accounts / login required",
-            valueA: "Public site without user login",
-            valueB: "Individual user accounts with login",
-            targetChecklistId: "pages",
-            targetSubField: "pages",
-          }),
-          existingById,
-        ),
-      );
-    }
+    // 3. Handled cross-category below with sentence-level verbatim quotes (det-web-nologin-vs-memberonly).
 
     // 4. Online payment "not required / not needed" vs request to pay online or via UPI/card/gateway
     const webNoPayQ = findSnippetQuote(
@@ -453,6 +653,7 @@ export function detectDeterministicIssues(
       );
     }
 
+    const noLoginQ = findSnippetQuote(sources, NO_LOGIN_REGEX, "pages");
     const accountQ = findSnippetQuote(sources, /\b(?:customer\s+accounts?|member\s+accounts?|user\s+accounts?|member\s+login)\b/i, "pages");
     if (accountQ && !noLoginQ) {
       detected.push(
@@ -582,47 +783,8 @@ export function detectDeterministicIssues(
       );
     }
 
-    const noAccountsQ = findSnippetQuote(
-      sources,
-      /\b(?:no\s+(?:user\s+|customer\s+)?(?:accounts?|logins?|sign[\s-]?in)(?:\s+(?:needed|required))?|(?:don'?t|do\s+not)\s+need\s+(?:any\s+)?(?:user\s+)?(?:accounts?|logins?|sign[\s-]?in)|without\s+(?:any\s+)?(?:user\s+)?(?:accounts?|logins?|sign[\s-]?in))\b/i,
-      "user_accounts",
-    );
-    const mobVisitorNoLoginAdminOnly =
-      /\bno\s+(?:login|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?\s+for\s+(?:visitors?|guests?|public|customers?)\b/i.test(
-        combined,
-      ) &&
-      /\bonly\s+(?:an?\s+)?(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in)\b/i.test(
-        combined,
-      );
-    const needsAccountsQ = findSnippetQuote(
-      sources,
-      /\b(?:create\s+(?:an?\s+)?accounts?|sign\s?up\s+and\s+log\s?in|user\s+profiles?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync|(?:each|every|all)\s+(?:user|customer|member)s?\s+(?:should|must|will|needs?\s+to|can)\s+(?:have\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|own\s+account\s+and\s+password|accounts?\s+with\s+passwords?|(?<!n't\s)(?<!not\s)(?:must|need\s+to|have\s+to|required\s+to)\s+(?:sign|log)\s?in)\b/i,
-      "user_accounts",
-    );
-    if (noAccountsQ && needsAccountsQ && !mobVisitorNoLoginAdminOnly) {
-      detected.push(
-        mergeIssueStatus(
-          makeIssue({
-            id: "det-mob-noaccounts-vs-accounts",
-            type: "contradiction",
-            severity: "blocking",
-            relationType: "conflicts_with",
-            involvedDecisionIds: ["user_accounts"],
-            evidenceQuotes: [noAccountsQ, needsAccountsQ],
-            plainLanguageExplanation: "The request states no user accounts while also asking for features that require individual accounts.",
-            whyItMatters: "User profiles and cross-device history cannot work without an identity/account mechanism.",
-            clarificationQuestion: "Should the app skip accounts completely, or allow optional/required user sign-in?",
-            labelA: "No accounts",
-            labelB: "Enable user accounts",
-            valueA: "Not required",
-            valueB: "User accounts enabled",
-            targetChecklistId: "user_accounts",
-            targetSubField: "user_accounts",
-          }),
-          existingById,
-        ),
-      );
-    }
+    // No login vs accounts handled cross-category below with sentence-level verbatim quotes.
+    const noAccountsQ = findSnippetQuote(sources, NO_LOGIN_REGEX, "user_accounts");
 
     // Dependencies (Mobile App)
     const acctQ = findSnippetQuote(sources, /\b(?:create\s+accounts?|sign\s?up|log\s?in|user\s+accounts?)\b/i, "user_accounts");
@@ -751,32 +913,7 @@ export function detectDeterministicIssues(
       );
     }
 
-    const noCodQ = findSnippetQuote(sources, /\b(?:no|without|don'?t\s+(?:need|want|offer|accept|allow))\s+(?:cash[\s-]on[\s-]delivery|cod)\b/i, "payment_methods");
-    const yesCodQ = findSnippetQuote(sources, /(?<!n't\s)(?<!not\s)\b(?:allow|accept|offer|enable|include|need|want)\s+(?:cash[\s-]on[\s-]delivery|cod)\b/i, "payment_methods");
-    if (noCodQ && yesCodQ) {
-      detected.push(
-        mergeIssueStatus(
-          makeIssue({
-            id: "det-ecom-nocod-vs-cod",
-            type: "contradiction",
-            severity: "blocking",
-            relationType: "conflicts_with",
-            involvedDecisionIds: ["payment_methods"],
-            evidenceQuotes: [noCodQ, yesCodQ],
-            plainLanguageExplanation: "The request both refuses and asks for Cash on Delivery.",
-            whyItMatters: "Cash on Delivery changes checkout, order confirmation and cash reconciliation.",
-            clarificationQuestion: "Should the store offer Cash on Delivery, and if only for some areas, which ones?",
-            labelA: "No Cash on Delivery",
-            labelB: "Offer Cash on Delivery",
-            valueA: "Cash on Delivery not offered",
-            valueB: "Cash on Delivery offered",
-            targetChecklistId: "payment_methods",
-            targetSubField: "payment_methods",
-          }),
-          existingById,
-        ),
-      );
-    }
+    // No COD vs COD required handled cross-category below with sentence-level verbatim quotes.
 
     const noDeliveryQ = findSnippetQuote(sources, /\bno\s+delivery\b|\bpickup\s+only\b|\bno\s+shipping\b/i, "shipping_delivery");
     const shippingQ = findSnippetQuote(sources, /\b(?:courier\s+delivery|shipping\s+zones?|nationwide\s+shipping|ship\s+(?:orders?|products?)|home\s+delivery)\b/i, "shipping_delivery");
@@ -966,6 +1103,245 @@ export function detectDeterministicIssues(
   }
 
   // ---------------- CROSS-DOMAIN RULES ----------------
+  // 1. Two different budget amounts (skip ranges and identical normalized amounts)
+  if (validIds.has("budget")) {
+    const budgetSentences = findAllMatchingSentences(sources, "budget")
+      .map((entry) => ({ ...entry, parsed: parseSingleBudgetFromSentence(entry.text) }))
+      .filter((entry): entry is { quote: IssueEvidenceQuote; text: string; parsed: ParsedBudget } => entry.parsed !== null);
+    let firstBudget = budgetSentences[0];
+    let secondBudget: typeof firstBudget | undefined;
+    for (let i = 0; i < budgetSentences.length; i += 1) {
+      for (let j = i + 1; j < budgetSentences.length; j += 1) {
+        const a = budgetSentences[i];
+        const b = budgetSentences[j];
+        const sameCurrency = a.parsed.currency === b.parsed.currency || a.parsed.currency === "GENERIC" || b.parsed.currency === "GENERIC";
+        if (sameCurrency && a.parsed.value !== b.parsed.value) {
+          firstBudget = a;
+          secondBudget = b;
+          break;
+        }
+      }
+      if (secondBudget) break;
+    }
+    if (firstBudget && secondBudget) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: "det-cross-two-budgets",
+            type: "contradiction",
+            severity: "blocking",
+            relationType: "conflicts_with",
+            involvedDecisionIds: ["budget"],
+            evidenceQuotes: [firstBudget.quote, secondBudget.quote],
+            plainLanguageExplanation: `Two different budget amounts are stated: "${firstBudget.parsed.raw}" and "${secondBudget.parsed.raw}".`,
+            whyItMatters: "Scope, architecture, and estimate depend on which budget cap applies.",
+            clarificationQuestion: `Which budget amount should we plan around: ${firstBudget.parsed.raw} or ${secondBudget.parsed.raw}?`,
+            labelA: firstBudget.parsed.raw,
+            labelB: secondBudget.parsed.raw,
+            valueA: firstBudget.parsed.raw,
+            valueB: secondBudget.parsed.raw,
+            targetChecklistId: "budget",
+            targetSubField: "budget",
+          }),
+          existingById,
+        ),
+      );
+    }
+  }
+
+  // 2. Two different deadline dates (skip phase-2 / follow-up dates)
+  if (validIds.has("deadline")) {
+    const dateSentences = findAllMatchingSentences(sources, "deadline")
+      .map((entry) => ({ ...entry, parsed: parseDeadlineDateFromSentence(entry.text) }))
+      .filter((entry): entry is { quote: IssueEvidenceQuote; text: string; parsed: ParsedDeadlineDate } => entry.parsed !== null);
+    let firstDate: (typeof dateSentences)[number] | undefined;
+    let secondDate: (typeof dateSentences)[number] | undefined;
+    for (let i = 0; i < dateSentences.length; i += 1) {
+      for (let j = i + 1; j < dateSentences.length; j += 1) {
+        if (datesConflict(dateSentences[i].parsed, dateSentences[j].parsed)) {
+          firstDate = dateSentences[i];
+          secondDate = dateSentences[j];
+          break;
+        }
+      }
+      if (secondDate) break;
+    }
+    if (firstDate && secondDate) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: "det-cross-two-deadlines",
+            type: "contradiction",
+            severity: "blocking",
+            relationType: "conflicts_with",
+            involvedDecisionIds: ["deadline"],
+            evidenceQuotes: [firstDate.quote, secondDate.quote],
+            plainLanguageExplanation: `Two different deadline dates are stated: "${firstDate.parsed.raw}" and "${secondDate.parsed.raw}".`,
+            whyItMatters: "Conflicting launch dates change staffing, phasing, and what can fit into version 1.",
+            clarificationQuestion: `Which deadline date should we target for launch: ${firstDate.parsed.raw} or ${secondDate.parsed.raw}?`,
+            labelA: firstDate.parsed.raw,
+            labelB: secondDate.parsed.raw,
+            valueA: firstDate.parsed.raw,
+            valueB: secondDate.parsed.raw,
+            targetChecklistId: "deadline",
+            targetSubField: "deadline",
+          }),
+          existingById,
+        ),
+      );
+    }
+  }
+
+  // 3. "No login" vs members/users signing in or having accounts (all three categories)
+  // Compatible case: "No login for visitors, admin login only" MUST NOT be flagged.
+  {
+    const loginDecisionId: ChecklistId =
+      category === "mobile_app"
+        ? "user_accounts"
+        : category === "ecommerce"
+          ? "payment_methods"
+          : "pages";
+    const loginSubField: SubFieldKey =
+      category === "mobile_app"
+        ? "user_accounts"
+        : category === "ecommerce"
+          ? "payment_methods"
+          : "pages";
+    const loginIssueId =
+      category === "mobile_app"
+        ? "det-mob-noaccounts-vs-accounts"
+        : category === "ecommerce"
+          ? "det-ecom-nologin-vs-accounts"
+          : "det-web-nologin-vs-memberonly";
+
+    const noLoginSent = findSentenceQuote(sources, NO_LOGIN_REGEX, loginDecisionId);
+    const visitorOnlyAdminOnly =
+      VISITOR_NO_LOGIN_ADMIN_ONLY_REGEX.test(combined) && ADMIN_LOGIN_ONLY_REGEX.test(combined);
+    const memberLoginSent = findSentenceQuote(sources, MEMBER_LOGIN_REGEX, loginDecisionId);
+    if (noLoginSent && memberLoginSent && !visitorOnlyAdminOnly) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: loginIssueId,
+            type: "contradiction",
+            severity: "blocking",
+            relationType: "conflicts_with",
+            involvedDecisionIds: [loginDecisionId],
+            evidenceQuotes: [noLoginSent, memberLoginSent],
+            plainLanguageExplanation: "The request states no login while also asking for members or users to sign in or have accounts.",
+            whyItMatters: "User accounts require authentication, password handling, and protected sessions.",
+            clarificationQuestion: "Should there be no user login at all, or do members/users need accounts to sign in?",
+            labelA: "No login",
+            labelB: "User accounts / login required",
+            valueA: "No user login required",
+            valueB: "Users/members need accounts and login",
+            targetChecklistId: loginDecisionId,
+            targetSubField: loginSubField,
+          }),
+          existingById,
+        ),
+      );
+    }
+  }
+
+  // 4. "No cash on delivery" vs COD required (all three categories)
+  {
+    const codDecisionId: ChecklistId =
+      category === "ecommerce"
+        ? "payment_methods"
+        : category === "mobile_app"
+          ? "payments"
+          : "order_fulfilment_payment";
+    const codSubField: SubFieldKey =
+      category === "ecommerce"
+        ? "payment_methods"
+        : category === "mobile_app"
+          ? "payments"
+          : "online_payment";
+    const codIssueId =
+      category === "ecommerce"
+        ? "det-ecom-nocod-vs-cod"
+        : category === "mobile_app"
+          ? "det-mob-nocod-vs-cod"
+          : "det-web-nocod-vs-cod";
+
+    const noCodSent = findSentenceQuote(sources, NO_COD_REGEX, codDecisionId);
+    const yesCodSent = findSentenceQuote(sources, YES_COD_REGEX, codDecisionId);
+    if (noCodSent && yesCodSent) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: codIssueId,
+            type: "contradiction",
+            severity: "blocking",
+            relationType: "conflicts_with",
+            involvedDecisionIds: [codDecisionId],
+            evidenceQuotes: [noCodSent, yesCodSent],
+            plainLanguageExplanation: "The request both refuses and requires Cash on Delivery (COD).",
+            whyItMatters: "Cash on Delivery changes checkout, order confirmation, and cash reconciliation.",
+            clarificationQuestion: "Should Cash on Delivery be disabled or required for orders?",
+            labelA: "No Cash on Delivery",
+            labelB: "Offer Cash on Delivery",
+            valueA: "Cash on Delivery not offered",
+            valueB: "Cash on Delivery required",
+            targetChecklistId: codDecisionId,
+            targetSubField: codSubField,
+          }),
+          existingById,
+        ),
+      );
+    }
+  }
+
+  // 5. "No returns" vs returns allowed within N days (all three categories)
+  {
+    const retDecisionId: ChecklistId =
+      category === "ecommerce"
+        ? "returns_refunds"
+        : category === "mobile_app"
+          ? "payments"
+          : "order_fulfilment_payment";
+    const retSubField: SubFieldKey =
+      category === "ecommerce"
+        ? "returns_refunds"
+        : category === "mobile_app"
+          ? "payments"
+          : "online_payment";
+    const retIssueId =
+      category === "ecommerce"
+        ? "det-ecom-noreturns-vs-returns"
+        : category === "mobile_app"
+          ? "det-mob-noreturns-vs-returns"
+          : "det-web-noreturns-vs-returns";
+
+    const noReturnsSent = findSentenceQuote(sources, NO_RETURNS_REGEX, retDecisionId);
+    const yesReturnsSent = findSentenceQuote(sources, YES_RETURNS_DAYS_REGEX, retDecisionId);
+    if (noReturnsSent && yesReturnsSent) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: retIssueId,
+            type: "contradiction",
+            severity: "blocking",
+            relationType: "conflicts_with",
+            involvedDecisionIds: [retDecisionId],
+            evidenceQuotes: [noReturnsSent, yesReturnsSent],
+            plainLanguageExplanation: "The request states no returns while also allowing returns within a set number of days.",
+            whyItMatters: "Refund policy affects customer policy pages, order states, and payment gateway compliance.",
+            clarificationQuestion: "Are returns disallowed completely, or allowed within a specific number of days?",
+            labelA: "No returns",
+            labelB: "Returns allowed within N days",
+            valueA: "No returns accepted",
+            valueB: "Returns accepted within stated window",
+            targetChecklistId: retDecisionId,
+            targetSubField: retSubField,
+          }),
+          existingById,
+        ),
+      );
+    }
+  }
+
   // A. Very low budget vs premium/luxury/large scope -> TENSION (not a direct contradiction!)
   if (hasLowBudget && hasPremiumOrLargeScope && validIds.has("budget")) {
     const budgetQ = findSnippetQuote(

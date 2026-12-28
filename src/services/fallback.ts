@@ -112,7 +112,7 @@ export function runFallbackAnalysis(
   pushStep({
     tool: "fallbackMode",
     summary: `Rule-based fallback active: ${vagueHighlights.length} vague terms flagged, ${decisions.length} decisions marked for manual review`,
-    detail: reason,
+    detail: reason.startsWith("Demo mode:") ? reason : "Live AI is unavailable. Showing limited rule-based results.",
     elapsedMs: elapsedFallback,
     status: "warn",
   });

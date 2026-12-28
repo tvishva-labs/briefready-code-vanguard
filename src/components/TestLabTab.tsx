@@ -19,13 +19,19 @@ import type { SelfCheckResult, TestLabRowResult } from "../types.ts";
 
 interface TestLabTabProps {
   simulateFailure: boolean;
+  onToggleSimulateFailure?: (value: boolean) => void;
   isGuest?: boolean;
   onRequireSignIn?: () => void;
 }
 
 const LIVE_PAUSE_SECONDS = 12;
 
-export function TestLabTab({ simulateFailure, isGuest = false, onRequireSignIn }: TestLabTabProps) {
+export function TestLabTab({
+  simulateFailure,
+  onToggleSimulateFailure,
+  isGuest = false,
+  onRequireSignIn,
+}: TestLabTabProps) {
   const [rows, setRows] = useState<TestLabRowResult[]>(() =>
     SAMPLE_REQUESTS.map((s) => ({
       sampleId: s.id,
@@ -391,6 +397,23 @@ export function TestLabTab({ simulateFailure, isGuest = false, onRequireSignIn }
           )}
         </div>
       </div>
+
+      {onToggleSimulateFailure && (
+        <div className="glass-panel rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <label className="inline-flex items-center gap-2.5 text-xs sm:text-sm text-[#E2ECFF] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={simulateFailure}
+              onChange={(e) => onToggleSimulateFailure(e.target.checked)}
+              className="h-4 w-4 rounded border-white/25 bg-[#070E20] accent-[#F43F5E]"
+            />
+            <span>Simulate API failure (demo fallback)</span>
+          </label>
+          <span className="text-[11px] text-[#94A8CE]">
+            When ON, analyses skip live AI calls and run limited rule-based mode without using free analyses.
+          </span>
+        </div>
+      )}
 
       {hasSavedRows && (
         <div

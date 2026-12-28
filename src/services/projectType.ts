@@ -172,6 +172,13 @@ const MOBILE_APP_SIGNALS: Signal[] = [
     re: /\b(?:mobile|android|ios|iphone|ipad|smartphone|cross-platform)\s+(?:app|apps|application|applications)\b|\b(?:app|application)\s+for\s+(?:android|ios|iphone|ipad|mobile|smartphones?)\b/,
   },
   {
+    id: "mobile_platform",
+    label: "mentions Android, iOS, or iPhone",
+    weight: 3,
+    explicit: true,
+    re: /\b(?:android|ios|iphone|ipad)\b/,
+  },
+  {
     id: "app_stores",
     label: "mentions Google Play or App Store",
     weight: 3,
@@ -811,6 +818,10 @@ export const PROJECT_TYPE_CASES: {
   { name: "trap: learn to build a website", text: "I want to learn how to build a website", expected: "ambiguous" },
   { name: "trap: page numbers", text: "Fix the page numbers in my thesis", expected: "ambiguous" },
   { name: "trap: scraper script", text: "Write a Python script that scrapes product prices", expected: "ambiguous" },
+  { name: "mobile_app: Android only + iOS", text: "Android only app. It must run on iOS too.", expected: "mobile_app" },
+  { name: "mobile_app: standalone iPhone", text: "Should work smoothly on iPhone for our customers.", expected: "mobile_app" },
+  { name: "mobile_app: standalone Play Store", text: "We want to launch this on the Play Store next month.", expected: "mobile_app" },
+  { name: "mobile_app: standalone App Store", text: "Please submit the finished release to the App Store.", expected: "mobile_app" },
 ];
 
 export function runProjectTypeChecks() {
