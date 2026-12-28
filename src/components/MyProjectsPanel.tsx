@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Download,
   FolderOpen,
   Loader2,
@@ -11,6 +12,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { DecisionHistoryPanel } from "./DecisionHistoryPanel.tsx";
 import { CATEGORY_LABELS } from "../data/checklist.ts";
 import {
   buildBackupPayload,
@@ -26,7 +28,7 @@ import {
   validateBackupPayload,
   type BackupFilePayload,
 } from "../services/projectsApi.ts";
-import type { SavedProjectSummary } from "../types.ts";
+import type { ProjectHistoryEvent, SavedProjectSummary } from "../types.ts";
 
 interface MyProjectsPanelProps {
   projects: SavedProjectSummary[];
@@ -88,6 +90,10 @@ export function MyProjectsPanel({
     payload: BackupFilePayload;
     collisions: string[];
   } | null>(null);
+  const [openHistoryId, setOpenHistoryId] = useState<string | null>(null);
+  const [historyLoadingId, setHistoryLoadingId] = useState<string | null>(null);
+  const [historyByProject, setHistoryByProject] = useState<Record<string, ProjectHistoryEvent[]>>({});
+  const [historyError, setHistoryError] = useState<Record<string, string>>({});
 
   const importInFlightRef = useRef(false);
   const deleteInFlightRef = useRef(false);
@@ -277,6 +283,31 @@ export function MyProjectsPanel({
     }
   };
 
+  const handleToggleHistory = async (id: string) => {
+    if (openHistoryId === id) {
+      setOpenHistoryId(null);
+      return;
+    }
+    setOpenHistoryId(id);
+    setHistoryLoadingId(id);
+    setHistoryError((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    try {
+      const events = await fetchProjectHistory(id);
+      setHistoryByProject((prev) => ({ ...prev, [id]: events }));
+    } catch (err) {
+      setHistoryError((prev) => ({
+        ...prev,
+        [id]: err instanceof Error ? err.message : "Could not load project history.",
+      }));
+    } finally {
+      setHistoryLoadingId((cur) => (cur === id ? null : cur));
+    }
+  };
+
   return (
     <section className="glass-panel rounded-2xl p-6 space-y-5 animate-card-in">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -424,7 +455,8 @@ export function MyProjectsPanel({
             const isCurrent = activeProjectId === p.id;
 
             return (
-              <li key={p.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <li key={p.id} className="py-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1 min-w-0">
                   {isRenaming ? (() => {
                     const renameVisual = getProjectNameSaveState({
@@ -525,6 +557,15 @@ export function MyProjectsPanel({
                   </button>
                   <button
                     type="button"
+                    onClick={() => void handleToggleHistory(p.id)}
+                    aria-expanded={openHistoryId === p.id}
+                    className="cta-ghost inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs cursor-pointer"
+                  >
+                    <Clock className="h-3 w-3" aria-hidden="true" />
+                    History
+                  </button>
+                  <button
+                    type="button"
                     disabled={renamingBusyId !== null}
                     onClick={() => {
                       setRenamingId(p.id);
@@ -568,6 +609,31 @@ export function MyProjectsPanel({
                     </button>
                   )}
                 </div>
+                </div>
+
+                {openHistoryId === p.id && (
+                  <div className="pl-1 sm:pl-3">
+                    {historyLoadingId === p.id ? (
+                      <p className="text-xs text-[#94A8CE] flex items-center gap-1.5 py-2">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00F5D4]" aria-hidden="true" />
+                        Loading history…
+                      </p>
+                    ) : historyError[p.id] ? (
+                      <p role="alert" className="text-xs text-[#FDA4AF] py-2">
+                        {historyError[p.id]}
+                      </p>
+                    ) : (historyByProject[p.id] ?? []).length === 0 ? (
+                      <p className="text-xs text-[#94A8CE] py-2">
+                        No history events recorded for this project yet.
+                      </p>
+                    ) : (
+                      <DecisionHistoryPanel
+                        events={historyByProject[p.id] ?? []}
+                        category={p.category}
+                      />
+                    )}
+                  </div>
+                )}
               </li>
             );
           })}

@@ -106,13 +106,13 @@ export function parseSingleBudgetFromSentence(sentence: string): ParsedBudget | 
   }
 
   const hasBudgetCue =
-    /\b(?:budget|spend|spending|afford|cost|maximum|max|limit|cap|around|about|roughly|under|below|up\s+to|allocated|set\s+aside|total|build|project|website|site|app|store)\b/i.test(
+    /\b(?:budget|spend|spending|afford|cost|maximum|max|limit|cap|around|about|roughly|under|below|up\s+to|allocated|set\s+aside|total|build|project|website|site|app|store)\b|बजट|खर्च|रुपये|रुपए|रु\.|பட்ஜெட்|செலவு|ரூபாய்|ரூ\./i.test(
       sentence,
     );
   if (!hasBudgetCue) return null;
 
   const amountRegex =
-    /(?:(₹|rs\.?|inr|\$|usd|€|eur|£|gbp)\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?|\b(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?\s*(rupees?|inr|dollars?|usd|euros?|eur|pounds?|gbp)\b|\b(?:budget|afford|spend|up\s+to|limit|cap|max(?:imum)?)\b[^.!?\n\d]{0,25}(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?)?)/i;
+    /(?:(₹|rs\.?|inr|\$|usd|€|eur|£|gbp|रु\.?|ரூ\.?)\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?|हज़ार|हजार|लाख|करोड़|ஆயிரம்|லட்சம்|கோடி)?|\b(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?|हज़ार|हजार|लाख|करोड़|ஆயிரம்|லட்சம்|கோடி)?\s*(rupees?|inr|dollars?|usd|euros?|eur|pounds?|gbp|रुपये|रुपए|ரூபாய்)|(?:\b(?:budget|afford|spend|up\s+to|limit|cap|max(?:imum)?)\b|बजट|खर्च|பட்ஜெட்|செலவு)[^.!?\n\d]{0,25}(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?|हज़ार|हजार|लाख|करोड़|ஆயிரம்|லட்சம்|கோடி)?)/i;
   const m = sentence.match(amountRegex);
   if (!m) return null;
 
@@ -123,15 +123,32 @@ export function parseSingleBudgetFromSentence(sentence: string): ParsedBudget | 
   if (!Number.isFinite(base) || base <= 0) return null;
 
   let mult = 1;
-  if (multStr === "k") mult = 1000;
-  else if (multStr.startsWith("lakh") || multStr.startsWith("lac")) mult = 100000;
-  else if (multStr.startsWith("crore")) mult = 10000000;
+  if (multStr === "k" || multStr === "हज़ार" || multStr === "हजार" || multStr === "ஆயிரம்") {
+    mult = 1000;
+  } else if (
+    multStr.startsWith("lakh") ||
+    multStr.startsWith("lac") ||
+    multStr === "लाख" ||
+    multStr === "லட்சம்"
+  ) {
+    mult = 100000;
+  } else if (multStr.startsWith("crore") || multStr === "करोड़" || multStr === "கோடி") {
+    mult = 10000000;
+  }
 
   let currency = "GENERIC";
-  if (/^(₹|rs\.?|inr|rupees?)$/.test(rawCurrency)) currency = "INR";
-  else if (/^(\$|usd|dollars?)$/.test(rawCurrency)) currency = "USD";
-  else if (/^(€|eur|euros?)$/.test(rawCurrency)) currency = "EUR";
-  else if (/^(£|gbp|pounds?)$/.test(rawCurrency)) currency = "GBP";
+  if (
+    /^(₹|rs\.?|inr|rupees?|रु\.?|रुपये|रुपए|ரூ\.?|ரூபாய்)$/.test(rawCurrency) ||
+    /^(हज़ार|हजार|लाख|करोड़|ஆயிரம்|லட்சம்|கோடி)$/.test(multStr)
+  ) {
+    currency = "INR";
+  } else if (/^(\$|usd|dollars?)$/.test(rawCurrency)) {
+    currency = "USD";
+  } else if (/^(€|eur|euros?)$/.test(rawCurrency)) {
+    currency = "EUR";
+  } else if (/^(£|gbp|pounds?)$/.test(rawCurrency)) {
+    currency = "GBP";
+  }
 
   return { value: Math.round(base * mult), currency, raw: m[0].trim() };
 }
@@ -233,16 +250,28 @@ function datesConflict(a: ParsedDeadlineDate, b: ParsedDeadlineDate): boolean {
 }
 
 const NO_LOGIN_REGEX =
-  /\b(?:no\s+(?:user\s+|customer\s+|member\s+)?(?:logins?|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?|(?:don'?t|do\s+not)\s+(?:need|want|require)\s+(?:any\s+)?(?:user\s+|customer\s+|member\s+)?(?:logins?|accounts?|sign[\s-]?in)|without\s+(?:any\s+)?(?:user\s+|customer\s+|member\s+)?(?:logins?|accounts?|sign[\s-]?in|authentication)|(?:login|sign[\s-]?in|accounts?)\s+(?:is|are)\s+not\s+(?:needed|required)|(?:koi\s+)?(?:login|logins?|sign[\s-]?in|accounts?)\s+nahi(?:\s+chahiye)?)\b/i;
+  /\b(?:no\s+(?:user\s+|customer\s+|member\s+)?(?:logins?|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?|(?:don'?t|do\s+not)\s+(?:need|want|require)\s+(?:any\s+)?(?:user\s+|customer\s+|member\s+)?(?:logins?|accounts?|sign[\s-]?in)|without\s+(?:any\s+)?(?:user\s+|customer\s+|member\s+)?(?:logins?|accounts?|sign[\s-]?in|authentication)|(?:login|sign[\s-]?in|accounts?)\s+(?:is|are)\s+not\s+(?:needed|required)|(?:koi\s+)?(?:login|logins?|sign[\s-]?in|accounts?)\s+nahi(?:\s+chahiye)?|(?:login|logins?|sign[\s-]?in|sign[\s-]?up|accounts?)\s+(?:venda|vendam|venam|thevai\s*illa|thevaiyilla|illa|illai|kidaiyathu))\b|லாக்கின்\s*வேண்டாம்|உள்நுழைவு\s*வேண்டாம்|கணக்கு\s*வேண்டாம்/i;
 
 const VISITOR_NO_LOGIN_ADMIN_ONLY_REGEX =
-  /\bno\s+(?:login|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?\s+for\s+(?:visitors?|guests?|public|browsers?|readers?|customers?)\b/i;
+  /\b(?:no\s+(?:login|sign[\s-]?in|accounts?)(?:\s+(?:needed|required))?\s+for\s+(?:visitors?|guests?|public|browsers?|readers?|customers?)|(?:visitors?|guests?|customers?)[\s-]?ku\s+(?:login|account)\s+(?:venda|vendam|venam|thevai\s*illa))\b/i;
 
 const ADMIN_LOGIN_ONLY_REGEX =
-  /\b(?:only\s+(?:an?\s+)?(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in|panel|portal)|(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in)\s+only)\b/i;
+  /\b(?:only\s+(?:an?\s+)?(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in|panel|portal)|(?:admin|staff|owner|internal|team)\s+(?:login|account|sign[\s-]?in)\s+(?:only|mattum(?:\s+podhum)?))\b/i;
 
 const MEMBER_LOGIN_REGEX =
-  /\b(?:members?[\s-]only(?:\s+access|\s+area|\s+pages?)?|require\s+(?:users?\s+|members?\s+|customers?\s+)?(?:to\s+)?(?:log\s?in|sign\s?in)|mandatory\s+login|(?:each|every|all)\s+(?:user|customer|member|visitor|client|buyer)s?\s+(?:should|must|will|needs?\s+to|can|has\s+to)\s+(?:have\s+|create\s+|register\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|(?<!no\s)(?<!without\s)(?:users?|members?|customers?|buyers?)\s+(?:(?:must|should|needs?\s+to|have\s+to|has\s+to|will|can|ko)\s+)?(?:sign\s?in|log\s?in|sign\s?up|create\s+(?:an?\s+)?accounts?|have\s+(?:an?\s+)?accounts?)|own\s+account\s+and\s+password|(?:user|customer|member)\s+accounts?\s+(?:with|and)\s+(?:passwords?|logins?|sign[\s-]?in)|create\s+(?:an?\s+)?accounts?|user\s+profiles?|sign\s?up\s+and\s+(?:log|sign)\s?in|accounts?\s+with\s+passwords?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync)\b/i;
+  /\b(?:members?[\s-]only(?:\s+access|\s+area|\s+pages?)?|require\s+(?:users?\s+|members?\s+|customers?\s+)?(?:to\s+)?(?:log\s?in|sign\s?in)|mandatory\s+login|(?:each|every|all)\s+(?:user|customer|member|visitor|client|buyer)s?\s+(?:should|must|will|needs?\s+to|can|has\s+to)\s+(?:have\s+|create\s+|register\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|(?<!no\s)(?<!without\s)(?:users?|members?|customers?|buyers?)\s+(?:(?:must|should|needs?\s+to|have\s+to|has\s+to|will|can|ko)\s+)?(?:sign\s?in|log\s?in|sign\s?up|create\s+(?:an?\s+)?accounts?|have\s+(?:an?\s+)?accounts?)|own\s+account\s+and\s+password|(?:user|customer|member)\s+accounts?\s+(?:with|and)\s+(?:passwords?|logins?|sign[\s-]?in)|create\s+(?:an?\s+)?accounts?|user\s+profiles?|sign\s?up\s+and\s+(?:log|sign)\s?in|accounts?\s+with\s+passwords?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync|(?:ovvoru|ella|ellam)\s+(?:user|customer|member|client)s?[\s-]?kum?\s+(?:account|login|sign[\s-]?in)\s+(?:venum|vendum|irukanum|thevai)|(?:users?|customers?|members?)[\s-]?ku\s+(?:account|login|sign[\s-]?in)\s+(?:venum|vendum|irukanum)|(?:account|login|sign[\s-]?in)\s+(?:venum|vendum|irukanum|pannanum|create\s+pannanum))\b|ஒவ்வொரு\s+பயனருக்கும்\s+கணக்கு\s+வேண்டும்|லாக்கின்\s*வேண்டும்|உள்நுழைவு\s*வேண்டும்/i;
+
+const NO_ONLINE_ORDERING_REGEX =
+  /\b(?:no\s+(?:online\s+(?:food\s+)?ordering|online\s+orders?|food\s+ordering\s+online|ordering\s+(?:online|on\s+the\s+(?:site|website|app)))|online\s+(?:food\s+)?(?:ordering|orders?)\s+(?:is|are)\s+not\s+(?:needed|required|wanted|allowed|available|enabled)|(?:don'?t|do\s+not)\s+(?:want|need|allow|accept|offer|enable|take)\s+(?:any\s+)?(?:online\s+(?:food\s+)?ordering|online\s+orders?|orders?\s+(?:online|on\s+the\s+(?:site|website|app)))|not\s+(?:taking|accepting)\s+(?:food\s+)?orders?\s+(?:online|from\s+the\s+(?:site|website|app))|no\s+orders?\s+from\s+the\s+(?:site|website|app)|orders?\s+(?:by|via|on)\s+(?:phone|call|whatsapp)\s+only|only\s+(?:take\s+)?orders?\s+(?:by|via|on)\s+(?:phone|call|whatsapp))\b/i;
+
+const YES_ONLINE_ORDERING_REGEX =
+  /\b(?:(?:customers?|users?|visitors?|guests?|people|buyers?)\s+(?:should|must|can|will|need\s+to|have\s+to)\s+(?:be\s+able\s+to\s+)?(?:place\s+orders?|order(?:\s+(?:food|meals?|items?|products?|cakes?|dishes?|groceries?))?)\s+(?:online|directly\s+)?(?:from|on|via|through)\s+(?:the\s+|our\s+)?(?:site|website|app|store|page)|(?:customers?|users?|visitors?|guests?|people|buyers?)\s+(?:should|must|can|will|need\s+to|have\s+to)\s+(?:be\s+able\s+to\s+)?(?:place\s+)?orders?\s+online|(?:allow|enable|accept|add|support|want|need)\s+(?:online\s+(?:food\s+)?ordering|food\s+orders?\s+online|online\s+orders?)|order\s+(?:food|meals?|items?|products?|cakes?)\s+(?:online|from\s+the\s+(?:site|website|app)))\b/i;
+
+const MINIMAL_STYLE_REGEX =
+  /\b(?:keep\s+(?:it|the\s+(?:site|website|app|design|ui|look|pages?))?\s*(?:very\s+|super\s+)?(?:minimal|minimalist|lightweight|ultra[\s-]?simple|bare[\s-]?bones|simple\s+and\s+fast)|minimal(?:ist)?\s+(?:design|look|style|website|site|app|ui|layout)|simple\s+and\s+(?:lightweight|fast)|fast[\s-]loading\s+(?:and\s+)?minimal|lightweight\s+(?:and\s+)?minimal|clean\s+and\s+minimal|low[\s-]bandwidth|no\s+heavy\s+(?:animations?|videos?|graphics?))\b/i;
+
+const HEAVY_MEDIA_ANIM_REGEX =
+  /\b(?:(?:lots?\s+of|heavy|many|tons?\s+of|flashy|rich|complex|elaborate|3d|full[\s-]?screen)\s+(?:animations?|videos?|motion|effects?|parallax|visuals?|graphics?)|heavy\s+video(?:s)?(?:\s+on\s+every\s+page)?|auto[\s-]?play(?:ing)?\s+videos?|(?:background\s+)?videos?\s+on\s+every\s+page|animations?\s+(?:and\s+)?(?:heavy\s+)?videos?\s+(?:on\s+every\s+page|everywhere)|every\s+page\s+(?:should|must|needs?\s+to|to)\s+(?:have|include|feature)\s+(?:lots?\s+of\s+)?(?:animations?|videos?|heavy\s+media))\b/i;
 
 const NO_COD_REGEX =
   /\b(?:no|without|don'?t\s+(?:need|want|offer|accept|allow|support)|do\s+not\s+(?:need|want|offer|accept|allow|support)|disable|remove)\s+(?:any\s+)?(?:cash[\s-]on[\s-]delivery|cod)\b|\b(?:cash[\s-]on[\s-]delivery|cod)\s+(?:is\s+|are\s+)?(?:not\s+(?:allowed|accepted|offered|available|supported|needed|required))|\b(?:cash[\s-]on[\s-]delivery|cod)\s+nahi(?:\s+(?:chahiye|lena|rakhna|hona))?\b/i;
@@ -495,12 +524,24 @@ export function detectDeterministicIssues(
   const validIds = getDecisionIdSet(category);
   const detected: ProjectIssue[] = [];
 
-  const hasLowBudget = /\b(cheap|very\s+low\s+budget|extremely\s+limited|tight\s+budget|minimal\s+budget|low\s+cost|super\s+cheap)\b/i.test(
+  const hasLowBudgetWord = /\b(cheap|very\s+low\s+budget|extremely\s+limited|tight\s+budget|minimal\s+budget|low\s+cost|super\s+cheap)\b/i.test(
     combined,
   );
-  const hasPremiumOrLargeScope = /\b(premium\s+luxury(?:\s+brand)?|luxury(?:\s+brand)?|complete\s+premium|advanced\s+(?:payment|features?)|inventory\s+management|multiple\s+integrations?|enterprise)\b/i.test(
-    combined,
-  );
+  const lowNumericBudgetMatch = findAllMatchingSentences(sources, "budget")
+    .map((entry) => ({ ...entry, parsed: parseSingleBudgetFromSentence(entry.text) }))
+    .find((entry) => {
+      if (!entry.parsed) return false;
+      const { value, currency } = entry.parsed;
+      if (currency === "USD" || currency === "EUR" || currency === "GBP") {
+        return value > 0 && value <= 500;
+      }
+      return value >= 1000 && value <= 25000;
+    });
+  const hasLowBudget = hasLowBudgetWord || Boolean(lowNumericBudgetMatch);
+
+  const largeScopeRegex =
+    /\b(?:premium\s+luxury(?:\s+brand)?|luxury(?:\s+brand)?|complete\s+premium|advanced\s+(?:payment|features?)|(?:full\s+)?inventory(?:\s+management|\s+tracking|\s+sync|\s+system)?|multiple\s+integrations?|enterprise|large\s+(?:product\s+)?(?:catalogue|catalog|inventory|store)|(?:[1-9]\d{2,}|hundreds?\s+of|thousands?\s+of)\s+(?:products?|items?|skus?|listings?|pages?|users?))\b/i;
+  const hasPremiumOrLargeScope = largeScopeRegex.test(combined);
   const hasUrgentDeadline = URGENT_DEADLINE_REGEX.test(combined);
   const hasNoRush = NO_RUSH_REGEX.test(combined);
   const pagesResolvedOnePage =
@@ -527,8 +568,8 @@ export function detectDeterministicIssues(
     !pagesResolvedOnePage &&
     !(separatePageCount !== null && separatePageCount <= 3);
   const extensiveScopeRegex = separatePagesCountsAsLargeScope
-    ? /\b(?:separate\s+pages|inventory\s+management|customer\s+accounts|advanced\s+payment|complete\s+premium|e-?commerce\s+platform)\b/i
-    : /\b(?:inventory\s+management|customer\s+accounts|advanced\s+payment|complete\s+premium|e-?commerce\s+platform)\b/i;
+    ? /\b(?:separate\s+pages|(?:full\s+)?inventory(?:\s+management|\s+tracking|\s+sync|\s+system)?|customer\s+accounts|advanced\s+payment|complete\s+premium|e-?commerce\s+platform|large\s+(?:product\s+)?(?:catalogue|catalog|inventory|store)|(?:[1-9]\d{2,}|hundreds?\s+of|thousands?\s+of)\s+(?:products?|items?|skus?|listings?|pages?|users?))\b/i
+    : /\b(?:(?:full\s+)?inventory(?:\s+management|\s+tracking|\s+sync|\s+system)?|customer\s+accounts|advanced\s+payment|complete\s+premium|e-?commerce\s+platform|large\s+(?:product\s+)?(?:catalogue|catalog|inventory|store)|(?:[1-9]\d{2,}|hundreds?\s+of|thousands?\s+of)\s+(?:products?|items?|skus?|listings?|pages?|users?))\b/i;
   const hasExtensiveScope = extensiveScopeRegex.test(combined);
 
   // ---------------- WEBSITE RULES ----------------
@@ -1489,23 +1530,107 @@ export function detectDeterministicIssues(
     }
   }
 
-  // A. Very low budget vs premium/luxury/large scope -> TENSION (not a direct contradiction!)
-  if (hasLowBudget && hasPremiumOrLargeScope && validIds.has("budget")) {
-    const budgetQ = findSnippetQuote(
-      sources,
-      /\b(?:cheap|very\s+low\s+budget|extremely\s+limited|tight\s+budget|minimal\s+budget|low\s+cost|super\s+cheap)\b/i,
-      "budget",
-    );
-    const scopeTargetId: ChecklistId = validIds.has("style_reference")
-      ? "style_reference"
-      : validIds.has("product_catalogue")
+  // 7. "No online ordering" vs customers able to order online (all three categories)
+  {
+    const orderDecisionId: ChecklistId =
+      category === "ecommerce"
         ? "product_catalogue"
-        : "budget";
-    const scopeQ = findSnippetQuote(
-      sources,
-      /\b(?:premium\s+luxury(?:\s+brand)?|luxury(?:\s+brand)?|complete\s+premium|advanced\s+(?:payment|features?)|inventory\s+management|multiple\s+integrations?|enterprise)\b/i,
-      scopeTargetId,
-    );
+        : category === "mobile_app"
+          ? "core_features"
+          : "order_fulfilment_payment";
+    const orderSubField: SubFieldKey =
+      category === "ecommerce"
+        ? "product_catalogue"
+        : category === "mobile_app"
+          ? "core_features"
+          : "order_fulfilment";
+    const noOrderingQ = findSentenceQuote(sources, NO_ONLINE_ORDERING_REGEX, orderDecisionId);
+    const yesOrderingQ =
+      findUnnegatedSentenceQuote(sources, YES_ONLINE_ORDERING_REGEX, NO_ONLINE_ORDERING_REGEX, orderDecisionId);
+    if (noOrderingQ && yesOrderingQ) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: "det-cross-no-online-ordering-vs-ordering",
+            type: "contradiction",
+            severity: "blocking",
+            relationType: "conflicts_with",
+            involvedDecisionIds: [orderDecisionId],
+            evidenceQuotes: [noOrderingQ, yesOrderingQ],
+            plainLanguageExplanation: "The request says no online ordering while also asking for customers to place orders from the site.",
+            whyItMatters: "Online ordering requires cart/order flows, notifications, and fulfilment rules that do not exist in a view-only site.",
+            clarificationQuestion: "Should customers be able to place orders online, or should ordering stay offline/by phone only?",
+            labelA: "No online ordering",
+            labelB: "Allow online ordering",
+            valueA: "No online ordering",
+            valueB: "Customers can order online",
+            targetChecklistId: orderDecisionId,
+            targetSubField: orderSubField,
+          }),
+          existingById,
+        ),
+      );
+    }
+  }
+
+  // 8. Non-blocking tension: "Keep it minimal" vs lots of animations / heavy video on every page
+  {
+    const styleDecisionId: ChecklistId = validIds.has("style_reference") ? "style_reference" : "pages";
+    const minimalQ = findSentenceQuote(sources, MINIMAL_STYLE_REGEX, styleDecisionId);
+    const heavyMediaQ =
+      findUnnegatedSentenceQuote(
+        sources,
+        HEAVY_MEDIA_ANIM_REGEX,
+        /\bno\s+heavy\s+(?:animations?|videos?|graphics?)/i,
+        styleDecisionId,
+      );
+    if (minimalQ && heavyMediaQ) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: "det-cross-minimal-vs-heavy-media",
+            type: "tension",
+            severity: "warning",
+            relationType: "conflicts_with",
+            involvedDecisionIds: [styleDecisionId],
+            evidenceQuotes: [minimalQ, heavyMediaQ],
+            plainLanguageExplanation: `Minimal style wording ("${minimalQ.quote}") is in tension with heavy animations or video ("${heavyMediaQ.quote}").`,
+            whyItMatters: "Heavy animations and video on every page slow down load times and increase design/build effort.",
+            clarificationQuestion: "Do you prefer a fast, minimal design with light motion, or rich animations and videos across every page?",
+            labelA: "Keep it minimal and fast",
+            labelB: "Heavy animations and video",
+            valueA: "Minimal design with light motion",
+            valueB: "Animations and video across pages",
+            targetChecklistId: styleDecisionId,
+            targetSubField: "style_reference",
+          }),
+          existingById,
+        ),
+      );
+    }
+  }
+
+  // A. Very low budget (wording or numeric) vs premium/luxury/large scope -> TENSION (not a direct contradiction!)
+  if (hasLowBudget && hasPremiumOrLargeScope && validIds.has("budget")) {
+    const budgetQ =
+      findSnippetQuote(
+        sources,
+        /\b(?:cheap|very\s+low\s+budget|extremely\s+limited|tight\s+budget|minimal\s+budget|low\s+cost|super\s+cheap)\b/i,
+        "budget",
+      ) ?? lowNumericBudgetMatch?.quote ?? null;
+    const scopeTargetId: ChecklistId = validIds.has("product_catalogue") && !/\b(?:premium\s+luxury|luxury)\b/i.test(combined)
+      ? "product_catalogue"
+      : validIds.has("style_reference")
+        ? "style_reference"
+        : validIds.has("product_catalogue")
+          ? "product_catalogue"
+          : "budget";
+    const scopeQ =
+      findSnippetQuote(
+        sources,
+        /\b(?:premium\s+luxury(?:\s+brand)?|luxury(?:\s+brand)?|complete\s+premium|advanced\s+(?:payment|features?)|inventory\s+management|multiple\s+integrations?|enterprise)\b/i,
+        scopeTargetId,
+      ) ?? findSentenceQuote(sources, largeScopeRegex, scopeTargetId);
     if (budgetQ && scopeQ) {
       detected.push(
         mergeIssueStatus(
@@ -1516,9 +1641,9 @@ export function detectDeterministicIssues(
             relationType: "conflicts_with",
             involvedDecisionIds: ["budget", scopeTargetId],
             evidenceQuotes: [budgetQ, scopeQ],
-            plainLanguageExplanation: `Low-budget wording ("${budgetQ.quote}") may be in tension with premium or extensive scope ("${scopeQ.quote}").`,
-            whyItMatters: "Custom design, integrations, and advanced features increase build cost; priorities help keep MVP inside budget.",
-            clarificationQuestion: "What is your maximum budget, and which features are must-have for launch versus Phase 2?",
+            plainLanguageExplanation: `Low budget ("${budgetQ.quote}") may be in tension with extensive scope ("${scopeQ.quote}").`,
+            whyItMatters: "Custom design, integrations, large catalogues, and inventory systems increase build cost; priorities help keep MVP inside budget.",
+            clarificationQuestion: "What is your maximum budget, and which features or products are must-have for launch versus Phase 2?",
             labelA: `Prioritize low budget ("${budgetQ.quote}")`,
             labelB: `Prioritize full scope ("${scopeQ.quote}")`,
             valueA: "Keep scope lean to fit low budget",
@@ -1563,15 +1688,23 @@ export function detectDeterministicIssues(
         ),
       );
     }
-  } else if (hasUrgentDeadline && hasExtensiveScope && validIds.has("deadline")) {
-    // C. Extremely short deadline vs extensive scope -> TENSION
-    const urgentQ = findSnippetQuote(sources, URGENT_DEADLINE_REGEX, "deadline");
-    const scopeTargetId: ChecklistId = validIds.has("pages")
-      ? "pages"
+  }
+
+  // C. Extremely short deadline vs extensive scope -> TENSION (runs even alongside budget tension!)
+  if (hasUrgentDeadline && !hasNoRush && hasExtensiveScope && validIds.has("deadline")) {
+    const urgentQ =
+      findSentenceQuote(sources, URGENT_DEADLINE_REGEX, "deadline") ??
+      findSnippetQuote(sources, URGENT_DEADLINE_REGEX, "deadline");
+    const scopeTargetId: ChecklistId = validIds.has("product_catalogue")
+      ? "product_catalogue"
       : validIds.has("inventory_management")
         ? "inventory_management"
-        : "deadline";
-    const scopeQ = findSnippetQuote(sources, extensiveScopeRegex, scopeTargetId);
+        : validIds.has("pages")
+          ? "pages"
+          : "deadline";
+    const scopeQ =
+      findSentenceQuote(sources, extensiveScopeRegex, scopeTargetId) ??
+      findSnippetQuote(sources, extensiveScopeRegex, scopeTargetId);
     if (urgentQ && scopeQ) {
       detected.push(
         mergeIssueStatus(

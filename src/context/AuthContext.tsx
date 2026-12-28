@@ -8,17 +8,25 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  type User,
-} from "firebase/auth";
-import { auth, googleProvider, mapAuthError } from "../services/firebase.ts";
+import type { User } from "firebase/auth";
 import { setApiAuthProvider } from "../services/projectsApi.ts";
+
+type FirebaseBundle = {
+  authMod: typeof import("firebase/auth");
+  fb: typeof import("../services/firebase.ts");
+};
+
+let firebaseBundlePromise: Promise<FirebaseBundle> | null = null;
+
+function loadFirebase(): Promise<FirebaseBundle> {
+  if (!firebaseBundlePromise) {
+    firebaseBundlePromise = Promise.all([
+      import("firebase/auth"),
+      import("../services/firebase.ts"),
+    ]).then(([authMod, fb]) => ({ authMod, fb }));
+  }
+  return firebaseBundlePromise;
+}
 
 const GUEST_MODE_STORAGE_KEY = "briefready_guest_mode";
 
@@ -68,6 +76,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState<boolean>(false);
   const boundaryListenersRef = useRef<Set<(transition: { prev: string; next: string }) => void>>(new Set());
   const prevIdentityRef = useRef<string>("init");
+  const authUnsubRef = useRef<(() => void) | null>(null);
+  const subscribingRef = useRef<boolean>(false);
 
   const notifyBoundary = useCallback((transition: { prev: string; next: string }) => {
     boundaryListenersRef.current.forEach((fn) => {
@@ -89,29 +99,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      if (nextUser) {
-        writeGuestFlag(false);
-        setUser(nextUser);
-        setIsGuest(false);
-        setApiAuthProvider({
-          mode: "user",
-          getIdToken: () => nextUser.getIdToken(),
-        });
-      } else {
-        const guestRestored = readGuestFlag();
-        setUser(null);
-        setIsGuest(guestRestored);
-        setApiAuthProvider({
-          mode: guestRestored ? "guest" : "none",
-          getIdToken: async () => null,
-        });
-      }
-      setAuthReady(true);
-    });
-    return unsubscribe;
+  const ensureAuthSubscription = useCallback(async () => {
+    if (authUnsubRef.current || subscribingRef.current) return;
+    subscribingRef.current = true;
+    try {
+      const { authMod, fb } = await loadFirebase();
+      if (authUnsubRef.current) return;
+      authUnsubRef.current = authMod.onAuthStateChanged(fb.auth, (nextUser) => {
+        if (nextUser) {
+          writeGuestFlag(false);
+          setUser(nextUser);
+          setIsGuest(false);
+          setApiAuthProvider({
+            mode: "user",
+            getIdToken: () => nextUser.getIdToken(),
+          });
+        } else {
+          const guestRestored = readGuestFlag();
+          setUser(null);
+          setIsGuest(guestRestored);
+          setApiAuthProvider({
+            mode: guestRestored ? "guest" : "none",
+            getIdToken: async () => null,
+          });
+        }
+        setAuthReady(true);
+      });
+    } finally {
+      subscribingRef.current = false;
+    }
   }, []);
+
+  useEffect(() => {
+    const guestRestored = readGuestFlag();
+    if (guestRestored) {
+      // Guest sessions boot immediately without waiting for the Firebase Auth bundle.
+      setIsGuest(true);
+      setApiAuthProvider({
+        mode: "guest",
+        getIdToken: async () => null,
+      });
+      setAuthReady(true);
+    } else {
+      void ensureAuthSubscription();
+    }
+    return () => {
+      authUnsubRef.current?.();
+      authUnsubRef.current = null;
+    };
+  }, [ensureAuthSubscription]);
 
   const mode: AuthMode = !authReady
     ? "loading"
@@ -147,37 +183,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       getIdToken: async () => null,
     });
     setIsGuest(false);
-  }, []);
+    void ensureAuthSubscription();
+  }, [ensureAuthSubscription]);
 
   const signInWithEmail = useCallback(async (email: string, password: string) => {
+    const { authMod, fb } = await loadFirebase();
+    await ensureAuthSubscription();
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      await authMod.signInWithEmailAndPassword(fb.auth, email.trim(), password);
     } catch (err) {
-      throw new Error(mapAuthError(err));
+      throw new Error(fb.mapAuthError(err));
     }
-  }, []);
+  }, [ensureAuthSubscription]);
 
   const createAccountWithEmail = useCallback(async (email: string, password: string) => {
+    const { authMod, fb } = await loadFirebase();
+    await ensureAuthSubscription();
     try {
-      await createUserWithEmailAndPassword(auth, email.trim(), password);
+      await authMod.createUserWithEmailAndPassword(fb.auth, email.trim(), password);
     } catch (err) {
-      throw new Error(mapAuthError(err));
+      throw new Error(fb.mapAuthError(err));
     }
-  }, []);
+  }, [ensureAuthSubscription]);
 
   const signInWithGoogle = useCallback(async () => {
+    const { authMod, fb } = await loadFirebase();
+    await ensureAuthSubscription();
     try {
-      await signInWithPopup(auth, googleProvider);
+      await authMod.signInWithPopup(fb.auth, fb.googleProvider);
     } catch (err) {
-      throw new Error(mapAuthError(err));
+      throw new Error(fb.mapAuthError(err));
     }
-  }, []);
+  }, [ensureAuthSubscription]);
 
   const sendPasswordReset = useCallback(async (email: string) => {
+    const { authMod, fb } = await loadFirebase();
     try {
-      await sendPasswordResetEmail(auth, email.trim());
+      await authMod.sendPasswordResetEmail(fb.auth, email.trim());
     } catch (err) {
-      throw new Error(mapAuthError(err));
+      throw new Error(fb.mapAuthError(err));
     }
   }, []);
 
@@ -188,7 +232,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       getIdToken: async () => null,
     });
     setIsGuest(false);
-    await signOut(auth);
+    const { authMod, fb } = await loadFirebase();
+    await authMod.signOut(fb.auth);
   }, []);
 
   const value = useMemo<AuthContextValue>(

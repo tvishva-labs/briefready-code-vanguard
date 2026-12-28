@@ -8,6 +8,7 @@ import {
   HelpCircle,
   Info,
   MessageSquare,
+  RotateCcw,
   X,
 } from "lucide-react";
 import {
@@ -49,6 +50,9 @@ interface PointCardsSectionProps {
     evidenceQuote?: string,
   ) => void;
   onHoverGroup?: (group: "confirmed" | "unclear" | "missing" | null) => void;
+  onApproveAllVerified?: (pointIds: string[]) => void;
+  onUndoApproveAll?: () => void;
+  undoApproveCount?: number;
 }
 
 export function PointCardsSection({
@@ -66,6 +70,9 @@ export function PointCardsSection({
   onUpdateDecisionReview,
   onEditDecisionNote,
   onHoverGroup,
+  onApproveAllVerified,
+  onUndoApproveAll,
+  undoApproveCount = 0,
 }: PointCardsSectionProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -122,6 +129,9 @@ export function PointCardsSection({
   const confirmedCtx = points.filter(
     (p) => p.kind === "context_fact" && p.quoteVerified && !isBlockedByConflict(p),
   );
+  const eligibleApproveAllIds = [...confirmedReqs, ...confirmedCtx]
+    .filter((p) => p.reviewStatus === "pending")
+    .map((p) => p.id);
   const unclearPoints = points.filter(
     (p) => p.kind === "unclear" || !p.quoteVerified || isBlockedByConflict(p),
   );
@@ -614,8 +624,30 @@ export function PointCardsSection({
           <span className="section-tag mb-1.5">Evidence Review</span>
           <h2 className="text-base font-semibold text-white">Verified points &amp; gaps</h2>
         </div>
-        <div className="text-xs font-medium text-[#00F5D4] tabular-nums rounded-full border border-[#00F5D4]/35 bg-[#062229]/80 px-3.5 py-1.5">
-          Reviewed {totalReviewed} of {totalReviewable}
+        <div className="flex flex-wrap items-center gap-2">
+          {onApproveAllVerified && eligibleApproveAllIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onApproveAllVerified(eligibleApproveAllIds)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#4ADE80]/50 bg-[#22C55E]/15 px-3 py-1.5 text-xs font-medium text-[#86EFAC] hover:bg-[#22C55E]/25 cursor-pointer"
+            >
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              Approve all verified ({eligibleApproveAllIds.length})
+            </button>
+          )}
+          {onUndoApproveAll && undoApproveCount > 0 && (
+            <button
+              type="button"
+              onClick={onUndoApproveAll}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/5 px-3 py-1.5 text-xs font-medium text-[#E2ECFF] hover:border-[#00F5D4]/60 hover:text-[#00F5D4] cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Undo ({undoApproveCount})
+            </button>
+          )}
+          <div className="text-xs font-medium text-[#00F5D4] tabular-nums rounded-full border border-[#00F5D4]/35 bg-[#062229]/80 px-3.5 py-1.5">
+            Reviewed {totalReviewed} of {totalReviewable}
+          </div>
         </div>
       </div>
 
@@ -778,11 +810,12 @@ export function PointCardsSection({
           type="button"
           aria-expanded={mobileOpenGroups.missing}
           onClick={() => toggleMobileGroup("missing")}
-          className="sm:hidden w-full flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#070F26]/70 px-3.5 py-2.5 text-left text-sm font-semibold text-white cursor-pointer"
+          className="w-full flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#070F26]/70 px-3.5 py-2.5 text-left text-sm font-semibold text-white hover:border-white/20 cursor-pointer"
         >
           <span className="flex items-center gap-2">
             <AlertCircle className="h-4 w-4 text-[#FB7185]" aria-hidden="true" />
-            Missing
+            <span className="sm:hidden">Missing</span>
+            <span className="hidden sm:inline">Potential missing decisions (from checklist, not stated by client)</span>
             <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
               ({missingDecisions.length})
             </span>
@@ -794,14 +827,7 @@ export function PointCardsSection({
             aria-hidden="true"
           />
         </button>
-        <h3 className="hidden sm:flex text-sm font-semibold text-white items-center gap-2">
-          <AlertCircle className="h-4 w-4 text-[#FB7185]" aria-hidden="true" />
-          Potential missing decisions (from checklist, not stated by client)
-          <span className="text-xs font-normal text-[#94A8CE] tabular-nums">
-            ({missingDecisions.length})
-          </span>
-        </h3>
-        <div className={mobileOpenGroups.missing ? "space-y-2.5" : "hidden sm:block sm:space-y-2.5"}>
+        <div className={mobileOpenGroups.missing ? "space-y-2.5" : "hidden"}>
         {missingDecisions.length > 0 ? (
           <div className="space-y-2.5">
             {missingDecisions.map((d, idx) => {

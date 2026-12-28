@@ -47,6 +47,9 @@ export function ReadinessCard({ state }: ReadinessCardProps) {
       !isUnclearPointResolved(p, decisions).resolved,
   ).length;
   const missingCount = decisions.filter((d) => d.state === "missing").length;
+  const openConflictsCount = (state.issues ?? []).filter(
+    (i) => i.status === "open" && i.type === "contradiction",
+  ).length;
 
   const radius = 38;
   const circumference = 2 * Math.PI * radius;
@@ -124,6 +127,15 @@ export function ReadinessCard({ state }: ReadinessCardProps) {
               >
                 <VerdictIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 {readiness.verdict}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums ${
+                  openConflictsCount > 0
+                    ? "border-[#F43F5E]/45 bg-[#F43F5E]/15 text-[#FDA4AF]"
+                    : "border-[#22C55E]/35 bg-[#22C55E]/10 text-[#86EFAC]"
+                }`}
+              >
+                {openConflictsCount} {openConflictsCount === 1 ? "open conflict" : "open conflicts"}
               </span>
               <span className="text-xs text-[#94A8CE] tabular-nums">
                 {readiness.resolvedWeight} of {readiness.totalWeight} checklist points covered

@@ -9,6 +9,7 @@ import {
   Loader2,
   Save,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import { AgentActivityPanel } from "./components/AgentActivityPanel.tsx";
 import { AgentStepsPanel } from "./components/AgentStepsPanel.tsx";
@@ -25,17 +26,21 @@ import { Header, type AppTab } from "./components/Header.tsx";
 import { HeroShowcase } from "./components/HeroShowcase.tsx";
 import { HowItStaysHonestTab } from "./components/HowItStaysHonestTab.tsx";
 import { LoginPage } from "./components/LoginPage.tsx";
-import { MyProjectsPanel } from "./components/MyProjectsPanel.tsx";
 import { OriginalRequestPanel } from "./components/OriginalRequestPanel.tsx";
 import { PointCardsSection } from "./components/PointCardsSection.tsx";
 import { PrintableBriefReport } from "./components/PrintableBriefReport.tsx";
 import { RankedQuestionsPanel } from "./components/RankedQuestionsPanel.tsx";
 import { ReadinessCard } from "./components/ReadinessCard.tsx";
 import type { RobotMood } from "./components/RobotMascot3D.tsx";
-import { TestLabTab } from "./components/TestLabTab.tsx";
 
 const RobotMascot3D = lazy(() =>
   import("./components/RobotMascot3D.tsx").then((m) => ({ default: m.RobotMascot3D })),
+);
+const MyProjectsPanel = lazy(() =>
+  import("./components/MyProjectsPanel.tsx").then((m) => ({ default: m.MyProjectsPanel })),
+);
+const TestLabTab = lazy(() =>
+  import("./components/TestLabTab.tsx").then((m) => ({ default: m.TestLabTab })),
 );
 import { useAuth } from "./context/AuthContext.tsx";
 import { CATEGORY_LABELS } from "./data/checklist.ts";
@@ -50,6 +55,8 @@ import {
   subscribeAiCallCount,
   subscribeGuestUsage,
 } from "./services/gemini.ts";
+import { getOpenContradictionChecklistIds } from "./services/conflicts.ts";
+import { buildJudgeDemo } from "./services/judgeDemo.ts";
 import { exportBriefAsPdf } from "./services/printableBrief.ts";
 import { computeReplyComparison, type ReplyComparisonSummary } from "./services/replyComparison.ts";
 import {
@@ -123,8 +130,25 @@ export default function App() {
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const [pulseKey, setPulseKey] = useState(0);
   const [hoveredGroup, setHoveredGroup] = useState<"confirmed" | "unclear" | "missing" | null>(null);
+  const [batchApproveUndo, setBatchApproveUndo] = useState<Array<{ id: string; prevStatus: ReviewStatus }> | null>(null);
   const [mobileResultTab, setMobileResultTab] = useState<"questions" | "requirements" | "conflicts" | "brief">("questions");
   const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [isDemoPreview, setIsDemoPreview] = useState(false);
+  const [loadingJudgeDemo, setLoadingJudgeDemo] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const savedWorkSnapshotRef = useRef<{
+    requestText: string;
+    selectedSampleId: string;
+    agentState: AgentState | null;
+    replyComparison: ReplyComparisonSummary | null;
+    projectNameDraft: string;
+    saveStatus: "idle" | "saving" | "saved" | "error";
+    saveError: string | undefined;
+    lastSavedSig: string | null;
+    lastSavedHistCount: number;
+    liveSteps: AgentStep[];
+    batchApproveUndo: Array<{ id: string; prevStatus: ReviewStatus }> | null;
+  } | null>(null);
 
   // Phase 3: Persistent project memory state (never saves until user clicks Save Project)
   const [savedProjects, setSavedProjects] = useState<SavedProjectSummary[]>([]);
@@ -143,6 +167,7 @@ export default function App() {
   const inputSectionRef = useRef<HTMLElement | null>(null);
   const replySectionRef = useRef<HTMLDivElement | null>(null);
   const mobileSummaryRef = useRef<HTMLDivElement | null>(null);
+  const resultsTopRef = useRef<HTMLDivElement | null>(null);
   const inFlightRef = useRef(false);
   const saveInFlightRef = useRef(false);
   const replyInFlightRef = useRef(false);
@@ -210,9 +235,9 @@ export default function App() {
     }
   }, [authMode, refreshProjects, refreshGuestUsage]);
 
-  // Auto-save ONLY after a project has been explicitly saved once; skip unchanged state.
+  // Auto-save ONLY after a project has been explicitly saved once; skip unchanged state or demo preview.
   useEffect(() => {
-    if (!agentState || agentState.status !== "complete" || !agentState.projectId) return;
+    if (isDemoPreview || !agentState || agentState.status !== "complete" || !agentState.projectId) return;
     const sig = computeProjectStateSignature(agentState);
     if (sig === lastSavedSigRef.current) return;
 
@@ -250,7 +275,26 @@ export default function App() {
     }, 900);
 
     return () => window.clearTimeout(timer);
-  }, [agentState, refreshProjects, autoSaveRetry]);
+  }, [agentState, refreshProjects, autoSaveRetry, isDemoPreview]);
+
+  const hasUnsavedWork = useMemo(() => {
+    if (isDemoPreview) return false;
+    if (agentState?.status === "complete") {
+      if (!agentState.projectId) return true;
+      return computeProjectStateSignature(agentState) !== lastSavedSigRef.current;
+    }
+    return requestText.trim().length > 0;
+  }, [isDemoPreview, agentState, requestText]);
+
+  useEffect(() => {
+    if (!hasUnsavedWork) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [hasUnsavedWork]);
 
   useEffect(() => {
     return () => {
@@ -372,6 +416,8 @@ export default function App() {
       overrideSimulateFailure !== undefined ? overrideSimulateFailure : simulateFailure;
 
     inFlightRef.current = true;
+    setIsDemoPreview(false);
+    savedWorkSnapshotRef.current = null;
     setIsAnalysing(true);
     setAnalysisError(undefined);
     setLiveSteps([]);
@@ -424,6 +470,8 @@ export default function App() {
   const handleUseSavedResult = async () => {
     if (!selectedSample?.savedExtraction || inFlightRef.current || isAnalysing) return;
     inFlightRef.current = true;
+    setIsDemoPreview(false);
+    savedWorkSnapshotRef.current = null;
     setIsAnalysing(true);
     setLiveSteps([]);
     setReplyError(undefined);
@@ -459,7 +507,7 @@ export default function App() {
   };
 
   const handleSaveProject = async () => {
-    if (!agentState || agentState.status !== "complete" || saveInFlightRef.current) return;
+    if (isDemoPreview || !agentState || agentState.status !== "complete" || saveInFlightRef.current) return;
     const category = agentState.category ?? "website";
     const trimmedDraft = projectNameDraft.trim().slice(0, MAX_PROJECT_NAME_LENGTH);
     if (agentState.projectId && !trimmedDraft) {
@@ -554,6 +602,8 @@ export default function App() {
         historyEvents: history.length > 0 ? history : (record.state.historyEvents ?? []),
       };
       setSimulateFailure(false);
+      setIsDemoPreview(false);
+      savedWorkSnapshotRef.current = null;
       setRequestText(restored.originalText || "");
       setSelectedSampleId("");
       setReplyComparison(null);
@@ -636,6 +686,76 @@ export default function App() {
     inputSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  const handleSeeFullDemo = async () => {
+    if (loadingJudgeDemo || isAnalysing) return;
+    setLoadingJudgeDemo(true);
+    setAnalysisError(undefined);
+    try {
+      const demo = await buildJudgeDemo();
+      if (!isDemoPreview) {
+        savedWorkSnapshotRef.current = {
+          requestText,
+          selectedSampleId,
+          agentState,
+          replyComparison,
+          projectNameDraft,
+          saveStatus,
+          saveError,
+          lastSavedSig: lastSavedSigRef.current,
+          lastSavedHistCount: lastSavedHistCountRef.current,
+          liveSteps,
+          batchApproveUndo,
+        };
+      }
+      setIsDemoPreview(true);
+      setRequestText(demo.state.originalText);
+      setSelectedSampleId(demo.sampleId);
+      setAgentState(demo.state);
+      setReplyComparison(demo.replyComparison);
+      setReplyError(undefined);
+      setSelectedPointId(null);
+      setBatchApproveUndo(null);
+      setSaveStatus("idle");
+      setSaveError(undefined);
+      setProjectNameDraft("");
+      lastSavedSigRef.current = null;
+      lastSavedHistCountRef.current = 0;
+      setMobileResultTab("conflicts");
+      window.requestAnimationFrame(() => {
+        resultsTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : "Could not load demo preview.");
+    } finally {
+      setLoadingJudgeDemo(false);
+    }
+  };
+
+  const handleExitJudgeDemo = () => {
+    const snap = savedWorkSnapshotRef.current;
+    savedWorkSnapshotRef.current = null;
+    setIsDemoPreview(false);
+    if (snap) {
+      setRequestText(snap.requestText);
+      setSelectedSampleId(snap.selectedSampleId);
+      setAgentState(snap.agentState);
+      setReplyComparison(snap.replyComparison);
+      setProjectNameDraft(snap.projectNameDraft);
+      setSaveStatus(snap.saveStatus);
+      setSaveError(snap.saveError);
+      lastSavedSigRef.current = snap.lastSavedSig;
+      lastSavedHistCountRef.current = snap.lastSavedHistCount;
+      setLiveSteps(snap.liveSteps);
+      setBatchApproveUndo(snap.batchApproveUndo);
+    } else {
+      setAgentState(null);
+      setReplyComparison(null);
+    }
+    setReplyError(undefined);
+    setSelectedPointId(null);
+    setMobileResultTab("questions");
+  };
+
   const handleClearSession = () => {
     if (rateLimitTimerRef.current !== null) {
       window.clearInterval(rateLimitTimerRef.current);
@@ -645,6 +765,9 @@ export default function App() {
     rateLimitResolveRef.current = null;
     setRateLimitInfo(null);
     setSimulateFailure(false);
+    setIsDemoPreview(false);
+    savedWorkSnapshotRef.current = null;
+    setClearConfirmOpen(false);
     setRequestText("");
     setSelectedSampleId("");
     setAgentState(null);
@@ -653,6 +776,7 @@ export default function App() {
     setReplyComparison(null);
     setSelectedPointId(null);
     setHoveredGroup(null);
+    setBatchApproveUndo(null);
     setMobileResultTab("questions");
     setPulseKey(0);
     setIsAnalysing(false);
@@ -783,6 +907,48 @@ export default function App() {
       );
       return recalculateState(prev, { points: nextPoints });
     });
+  };
+
+  const handleApproveAllVerified = (pointIds: string[]) => {
+    if (!agentState) return;
+    const targetSet = new Set(pointIds);
+    const blockedIds = getOpenContradictionChecklistIds(agentState.issues ?? []);
+    const snapshot: Array<{ id: string; prevStatus: ReviewStatus }> = [];
+    for (const p of agentState.points) {
+      const eligible =
+        targetSet.has(p.id) &&
+        (p.kind === "requirement" || p.kind === "context_fact") &&
+        p.quoteVerified &&
+        !(p.checklistId && blockedIds.has(p.checklistId)) &&
+        p.reviewStatus === "pending";
+      if (eligible) {
+        snapshot.push({ id: p.id, prevStatus: p.reviewStatus });
+      }
+    }
+    if (snapshot.length === 0) return;
+    const approveIds = new Set(snapshot.map((item) => item.id));
+    setBatchApproveUndo(snapshot);
+    setAgentState((prev) => {
+      if (!prev) return prev;
+      const nextPoints = prev.points.map((p) =>
+        approveIds.has(p.id) ? { ...p, reviewStatus: "approved" as ReviewStatus } : p,
+      );
+      return recalculateState(prev, { points: nextPoints });
+    });
+  };
+
+  const handleUndoApproveAll = () => {
+    if (!batchApproveUndo || batchApproveUndo.length === 0) return;
+    const restoreMap = new Map(batchApproveUndo.map((item) => [item.id, item.prevStatus]));
+    setAgentState((prev) => {
+      if (!prev) return prev;
+      const nextPoints = prev.points.map((p) => {
+        const prevStatus = restoreMap.get(p.id);
+        return prevStatus ? { ...p, reviewStatus: prevStatus } : p;
+      });
+      return recalculateState(prev, { points: nextPoints });
+    });
+    setBatchApproveUndo(null);
   };
 
   const handleEditPointText = (pointId: string, newText: string, newReason?: string) => {
@@ -1027,7 +1193,7 @@ export default function App() {
         <Header
           activeTab={activeTab}
           onTabChange={setActiveTab}
-          onClearSession={handleClearSession}
+          onClearSession={() => setClearConfirmOpen(true)}
           hasSession={hasSession}
           isGuest={isGuest}
           userLabel={userLabel}
@@ -1188,6 +1354,20 @@ export default function App() {
                             DEMO MODE ON
                           </span>
                         )}
+
+                        <button
+                          type="button"
+                          onClick={() => void handleSeeFullDemo()}
+                          disabled={loadingJudgeDemo || isAnalysing}
+                          className="cta-ghost inline-flex items-center justify-center gap-2 rounded-full px-4 py-2.5 text-xs sm:text-sm font-medium disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {loadingJudgeDemo ? (
+                            <Loader2 className="h-4 w-4 animate-spin text-[#00F5D4]" aria-hidden="true" />
+                          ) : (
+                            <Sparkles className="h-4 w-4 text-[#00F5D4]" aria-hidden="true" />
+                          )}
+                          See full demo (no AI call)
+                        </button>
 
                         <button
                           type="button"
@@ -1501,9 +1681,42 @@ export default function App() {
                 </div>
               )}
 
+              {/* Non-destructive Demo Preview banner */}
+              {!isAnalysing && isDemoPreview && agentState?.status === "complete" && (
+                <div
+                  ref={resultsTopRef}
+                  role="status"
+                  className="rounded-xl border border-[#00F5D4]/55 bg-[#00F5D4]/12 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-[#CCFBF1] animate-card-in scroll-mt-24"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Sparkles className="mt-0.5 h-4 w-4 text-[#00F5D4] shrink-0" aria-hidden="true" />
+                    <div>
+                      <span className="font-semibold text-white">
+                        Demo preview &mdash; using saved data, no AI call
+                      </span>
+                      <span className="block text-xs text-[#9EEFE2] mt-0.5">
+                        Shows an open &amp; resolved conflict, a client reply with Before vs After, and decision history. Your own work is untouched and will not be overwritten.
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExitJudgeDemo}
+                    className="rounded-full border border-[#00F5D4]/60 bg-[#050C1E]/85 px-4 py-1.5 text-xs font-medium text-[#5EFCE0] hover:bg-[#00F5D4]/20 cursor-pointer shrink-0"
+                  >
+                    {savedWorkSnapshotRef.current?.agentState || savedWorkSnapshotRef.current?.requestText
+                      ? "Exit demo & restore my work"
+                      : "Exit demo"}
+                  </button>
+                </div>
+              )}
+
               {/* Detected category indicator + Change control */}
               {!isAnalysing && agentState?.status === "complete" && (
-                <div className="glass-panel rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 animate-card-in">
+                <div
+                  ref={!isDemoPreview ? resultsTopRef : undefined}
+                  className="glass-panel rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 animate-card-in scroll-mt-24"
+                >
                   <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm">
                     <span className="font-semibold text-white">
                       Category: {CATEGORY_LABELS[agentState.category ?? "website"]}
@@ -1536,7 +1749,11 @@ export default function App() {
 
                     <span className="hidden sm:inline-block h-4 w-px bg-white/15 mx-1" aria-hidden="true" />
 
-                    {(() => {
+                    {isDemoPreview ? (
+                      <span className="text-[11px] text-[#7CFFE9] font-medium">
+                        Saving disabled in demo preview
+                      </span>
+                    ) : (() => {
                       const nameVisual = getProjectNameSaveState({
                         draft: projectNameDraft,
                         storedName: agentState.projectName,
@@ -1621,6 +1838,62 @@ export default function App() {
                   )}
                 </div>
               )}
+
+              {/* One-line Next-step bar */}
+              {!isAnalysing && agentState?.status === "complete" && (() => {
+                const openConflicts = (agentState.issues ?? []).filter(
+                  (i) => i.status === "open" && i.type === "contradiction",
+                ).length;
+                const pendingPoints = agentState.points.filter(
+                  (p) =>
+                    p.reviewStatus === "pending" &&
+                    (p.kind !== "unclear" || !isUnclearPointResolved(p, agentState.decisions).resolved),
+                ).length;
+                const questionCount = agentState.questions.length;
+
+                let label: string;
+                let targetId: string;
+                let mobileTab: "conflicts" | "requirements" | "questions" | "brief";
+                if (openConflicts > 0) {
+                  label = `Resolve ${openConflicts} ${openConflicts === 1 ? "conflict" : "conflicts"}`;
+                  targetId = "section-conflicts";
+                  mobileTab = "conflicts";
+                } else if (pendingPoints > 0) {
+                  label = `Review ${pendingPoints} ${pendingPoints === 1 ? "point" : "points"}`;
+                  targetId = "section-points";
+                  mobileTab = "requirements";
+                } else if (questionCount > 0) {
+                  label = `Send ${questionCount} ${questionCount === 1 ? "question" : "questions"}`;
+                  targetId = "section-questions";
+                  mobileTab = "questions";
+                } else {
+                  label = "Download brief";
+                  targetId = "section-brief";
+                  mobileTab = "brief";
+                }
+
+                return (
+                  <button
+                    type="button"
+                    aria-label={`Next step: ${label}`}
+                    onClick={() => {
+                      setMobileResultTab(mobileTab);
+                      window.requestAnimationFrame(() => {
+                        document
+                          .getElementById(targetId)
+                          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                      });
+                    }}
+                    className="w-full flex items-center justify-between gap-3 rounded-xl border border-[#00F5D4]/40 bg-[#06132B]/90 px-4 py-2.5 text-left text-xs sm:text-sm hover:border-[#00F5D4]/75 hover:bg-[#0A1E3F]/90 transition-colors cursor-pointer animate-card-in"
+                  >
+                    <span className="truncate">
+                      <span className="text-[#94A8CE] font-medium mr-2">Next step:</span>
+                      <span className="text-white font-semibold">{label}</span>
+                    </span>
+                    <ArrowRight className="h-4 w-4 text-[#00F5D4] shrink-0" aria-hidden="true" />
+                  </button>
+                );
+              })()}
 
               {/* Mobile (<640px) post-analysis summary card */}
               {!isAnalysing && agentState?.status === "complete" && (() => {
@@ -1731,7 +2004,38 @@ export default function App() {
 
               {/* Full two-column workspace after analysis */}
               {!isAnalysing && agentState?.status === "complete" && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <>
+                  <nav
+                    aria-label="Jump to section"
+                    className="hidden sm:flex sticky top-16 z-20 flex-wrap items-center gap-2 rounded-2xl border border-white/12 bg-[#060E24]/90 backdrop-blur-md px-3.5 py-2 shadow-lg"
+                  >
+                    {[
+                      {
+                        id: "section-conflicts",
+                        label: "Conflicts",
+                        count: (agentState.issues ?? []).filter((i) => i.status === "open").length,
+                      },
+                      { id: "section-points", label: "Points", count: agentState.points.length },
+                      { id: "section-questions", label: "Questions", count: agentState.questions.length },
+                      { id: "section-brief", label: "Brief", count: undefined },
+                    ].map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() =>
+                          document
+                            .getElementById(item.id)
+                            ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                        }
+                        className="cta-ghost rounded-full px-3 py-1 text-xs font-medium cursor-pointer"
+                      >
+                        {item.label}
+                        {typeof item.count === "number" && item.count > 0 ? ` (${item.count})` : ""}
+                      </button>
+                    ))}
+                  </nav>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                   <div className={`lg:col-span-5 ${mobileResultTab === "requirements" ? "block" : "hidden sm:block"}`}>
                     <OriginalRequestPanel
                       originalText={agentState.originalText}
@@ -1749,7 +2053,10 @@ export default function App() {
                       <ReadinessCard state={agentState} />
                     </div>
 
-                    <div className={mobileResultTab === "requirements" ? "block" : "hidden sm:block"}>
+                    <div
+                      id="section-points"
+                      className={`scroll-mt-28 ${mobileResultTab === "requirements" ? "block" : "hidden sm:block"}`}
+                    >
                       <PointCardsSection
                         points={agentState.points}
                         decisions={agentState.decisions}
@@ -1765,6 +2072,9 @@ export default function App() {
                         onUpdateDecisionReview={handleUpdateDecisionReview}
                         onEditDecisionNote={handleEditDecisionNote}
                         onHoverGroup={setHoveredGroup}
+                        onApproveAllVerified={handleApproveAllVerified}
+                        onUndoApproveAll={handleUndoApproveAll}
+                        undoApproveCount={batchApproveUndo?.length ?? 0}
                       />
                     </div>
 
@@ -1779,7 +2089,10 @@ export default function App() {
                       />
                     </div>
 
-                    <div className={mobileResultTab === "brief" ? "block" : "hidden sm:block"}>
+                    <div
+                      id="section-brief"
+                      className={`scroll-mt-28 ${mobileResultTab === "brief" ? "block" : "hidden sm:block"}`}
+                    >
                       <BriefAndDeliverables
                         briefText={agentState.briefText}
                         briefEdited={agentState.briefEdited}
@@ -1793,7 +2106,10 @@ export default function App() {
                       />
                     </div>
 
-                    <div className={mobileResultTab === "conflicts" ? "block" : "hidden sm:block"}>
+                    <div
+                      id="section-conflicts"
+                      className={`scroll-mt-28 ${mobileResultTab === "conflicts" ? "block" : "hidden sm:block"}`}
+                    >
                       <ConflictsPanel
                         issues={agentState.issues ?? []}
                         category={agentState.category ?? "website"}
@@ -1802,7 +2118,10 @@ export default function App() {
                       />
                     </div>
 
-                    <div className={mobileResultTab === "questions" ? "block" : "hidden sm:block"}>
+                    <div
+                      id="section-questions"
+                      className={`scroll-mt-28 ${mobileResultTab === "questions" ? "block" : "hidden sm:block"}`}
+                    >
                       <RankedQuestionsPanel
                         questions={agentState.questions}
                         category={agentState.category ?? "website"}
@@ -1832,49 +2151,68 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+                </>
               )}
             </div>
           )}
 
           {activeTab === "projects" && (
-            <MyProjectsPanel
-              projects={savedProjects}
-              activeProjectId={agentState?.projectId}
-              storageInfo={storageInfo}
-              loading={projectsLoading}
-              error={projectsError}
-              isGuest={isGuest}
-              onLoadDemoProject={handleLoadDemoProject}
-              onRefresh={refreshProjects}
-              onOpenProject={handleOpenSavedProject}
-              onRenamedActive={(id, newName) => {
-                setAgentState((prev) => {
-                  if (!prev || prev.projectId !== id) return prev;
-                  const next = { ...prev, projectName: newName };
-                  lastSavedSigRef.current = computeProjectStateSignature(next);
-                  return next;
-                });
-                setProjectNameDraft(newName);
-                setSaveStatus("saved");
-              }}
-              onDeletedActive={() => {
-                setAgentState((prev) =>
-                  prev ? { ...prev, projectId: undefined, projectName: undefined } : prev,
-                );
-                setSaveStatus("idle");
-                lastSavedSigRef.current = null;
-                lastSavedHistCountRef.current = 0;
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="glass-panel rounded-2xl p-8 flex items-center justify-center gap-2 text-sm text-[#94A8CE]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#00F5D4]" aria-hidden="true" />
+                  Loading My Projects…
+                </div>
+              }
+            >
+              <MyProjectsPanel
+                projects={savedProjects}
+                activeProjectId={agentState?.projectId}
+                storageInfo={storageInfo}
+                loading={projectsLoading}
+                error={projectsError}
+                isGuest={isGuest}
+                onLoadDemoProject={handleLoadDemoProject}
+                onRefresh={refreshProjects}
+                onOpenProject={handleOpenSavedProject}
+                onRenamedActive={(id, newName) => {
+                  setAgentState((prev) => {
+                    if (!prev || prev.projectId !== id) return prev;
+                    const next = { ...prev, projectName: newName };
+                    lastSavedSigRef.current = computeProjectStateSignature(next);
+                    return next;
+                  });
+                  setProjectNameDraft(newName);
+                  setSaveStatus("saved");
+                }}
+                onDeletedActive={() => {
+                  setAgentState((prev) =>
+                    prev ? { ...prev, projectId: undefined, projectName: undefined } : prev,
+                  );
+                  setSaveStatus("idle");
+                  lastSavedSigRef.current = null;
+                  lastSavedHistCountRef.current = 0;
+                }}
+              />
+            </Suspense>
           )}
 
           {activeTab === "test-lab" && (
-            <TestLabTab
-              simulateFailure={simulateFailure}
-              onToggleSimulateFailure={setSimulateFailure}
-              isGuest={isGuest}
-              onRequireSignIn={() => openGuestLimitPopup("test_lab_live")}
-            />
+            <Suspense
+              fallback={
+                <div className="glass-panel rounded-2xl p-8 flex items-center justify-center gap-2 text-sm text-[#94A8CE]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#00F5D4]" aria-hidden="true" />
+                  Loading Test Lab…
+                </div>
+              }
+            >
+              <TestLabTab
+                simulateFailure={simulateFailure}
+                onToggleSimulateFailure={setSimulateFailure}
+                isGuest={isGuest}
+                onRequireSignIn={() => openGuestLimitPopup("test_lab_live")}
+              />
+            </Suspense>
           )}
 
           {activeTab === "how-it-works" && <HowItStaysHonestTab />}
@@ -1901,6 +2239,44 @@ export default function App() {
           reason={guestModalReason}
           onClose={() => setGuestModalOpen(false)}
         />
+
+        {clearConfirmOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="clear-session-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+          >
+            <div className="glass-panel max-w-sm w-full rounded-2xl border border-white/15 p-5 space-y-4 shadow-2xl">
+              <div className="space-y-1.5">
+                <h2 id="clear-session-title" className="text-base font-semibold text-white">
+                  Clear current session?
+                </h2>
+                <p className="text-xs text-[#C2CEE8] leading-relaxed">
+                  {hasUnsavedWork
+                    ? "You have unsaved work on screen. Clearing will remove the request text and current results."
+                    : "This will clear the request text and results currently on screen. Saved projects are not deleted."}
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setClearConfirmOpen(false)}
+                  className="cta-ghost rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearSession}
+                  className="rounded-full border border-[#F43F5E]/60 bg-[#F43F5E]/25 px-4 py-1.5 text-xs font-semibold text-[#FECDD3] hover:bg-[#F43F5E]/35 cursor-pointer"
+                >
+                  Clear session
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       <PrintableBriefReport state={agentState} />

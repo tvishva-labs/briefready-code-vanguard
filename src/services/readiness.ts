@@ -20,7 +20,13 @@ export function calculateReadiness(
     : decisions.reduce((sum, item) => sum + item.weight, 0);
   let resolvedWeight = 0;
 
-  const gaps: Array<{ label: string; weight: number; state: "missing" | "unclear"; penalty: number }> = [];
+  const gaps: Array<{
+    label: string;
+    weight: number;
+    state: "missing" | "unclear";
+    penalty: number;
+    foundNeedsApproval?: boolean;
+  }> = [];
 
   for (const d of decisions) {
     if (d.state === "confirmed" || d.state === "not_required") {
@@ -29,7 +35,18 @@ export function calculateReadiness(
       resolvedWeight += d.weight * 0.5;
       gaps.push({ label: d.label, weight: d.weight, state: "unclear", penalty: d.weight * 0.5 });
     } else {
-      gaps.push({ label: d.label, weight: d.weight, state: "missing", penalty: d.weight });
+      const foundNeedsApproval =
+        d.summary === "Found, needs your approval" ||
+        ((d.checklistId === "budget" || d.checklistId === "deadline") &&
+          d.evidencePointIds.length > 0 &&
+          d.reviewStatus !== "approved");
+      gaps.push({
+        label: d.label,
+        weight: d.weight,
+        state: "missing",
+        penalty: d.weight,
+        foundNeedsApproval,
+      });
     }
   }
 
@@ -60,7 +77,11 @@ export function calculateReadiness(
       ? `Unresolved contradiction: ${issue.labelA} vs ${issue.labelB}`
       : `Unresolved contradiction: ${issue.plainLanguageExplanation}`,
   );
-  const gapReasons = gaps.map((g) => `${g.label} ${g.state} (weight ${g.weight})`);
+  const gapReasons = gaps.map((g) =>
+    g.foundNeedsApproval
+      ? `${g.label}: Found, needs your approval (weight ${g.weight})`
+      : `${g.label} ${g.state} (weight ${g.weight})`,
+  );
 
   const reasons =
     conflictReasons.length > 0 || gapReasons.length > 0

@@ -349,6 +349,13 @@ export function runFallbackAnalysis(
 
   const decisions: Decision[] = checklist.map((item) => {
     const isBlocked = blockedIds.has(item.id);
+    const matchedRuleIds = rulePoints
+      .filter((p) => p.checklistId === item.id && p.reviewStatus !== "rejected")
+      .map((p) => p.id);
+    const foundNeedsApproval =
+      !isBlocked &&
+      matchedRuleIds.length > 0 &&
+      (item.id === "budget" || item.id === "deadline");
     return {
       checklistId: item.id,
       label: item.label,
@@ -356,9 +363,15 @@ export function runFallbackAnalysis(
       state: isBlocked ? "unclear" : "missing",
       summary: isBlocked
         ? "Conflict — needs clarification"
-        : "Needs manual review (fallback mode)",
-      sourceLabel: isBlocked ? "Conflict check" : "Checklist",
-      evidencePointIds: [],
+        : foundNeedsApproval
+          ? "Found, needs your approval"
+          : "Needs manual review (fallback mode)",
+      sourceLabel: isBlocked
+        ? "Conflict check"
+        : foundNeedsApproval
+          ? "Rule-based quote"
+          : "Checklist",
+      evidencePointIds: matchedRuleIds,
       needsHumanReview: true,
       reviewStatus: "pending",
     };

@@ -110,13 +110,15 @@ const NATIVE_WEBSITE = [
   "வலைத்தளம்",
   "வலைதளம்",
   "வெப்சைட்",
+  "வெப் சைட்",
   "वेबसाइट",
   "वेब साइट",
   "वेबसाईट",
+  "वेबपेज",
   "ವೆಬ್‌ಸೈಟ್",
   "వెబ్‌సైట్",
   "വെബ്സൈറ്റ്",
-];
+].map((k) => k.normalize("NFC"));
 
 const NATIVE_MOBILE_APP = [
   "ஆண்ட்ராய்டு",
@@ -124,6 +126,8 @@ const NATIVE_MOBILE_APP = [
   "ஐபோன்",
   "மொபைல் செயலி",
   "மொபைல் ஆப்",
+  "செயலி",
+  "ஆப்",
   "एंड्रॉइड",
   "एंड्राइड",
   "ऐंड्रॉइड",
@@ -135,6 +139,30 @@ const NATIVE_MOBILE_APP = [
   "मोबाइल एप्लिकेशन",
   "एंड्रॉइड ऐप",
   "एंड्रॉइड एप",
+  "ऐप",
+  "एप",
+  "एप्लिकेशन",
+  "एप्लीकेशन",
+].map((k) => k.normalize("NFC"));
+
+const NATIVE_ECOMMERCE = [
+  "ऑनलाइन दुकान",
+  "ऑनलाइन स्टोर",
+  "ऑनलाइन शॉप",
+  "ई-कॉमर्स",
+  "ईकॉमर्स",
+  "इ-कॉमर्स",
+  "ऑनलाइन बिक्री",
+  "ऑनलाइन बेच",
+  "ऑनलाइन ऑर्डर",
+  "ஆன்லைன் கடை",
+  "ஆன்லைன் ஷாப்",
+  "ஆன்லைன் ஸ்டோர்",
+  "இ-காமர்ஸ்",
+  "ஈ-காமர்ஸ்",
+  "இகாமர்ஸ்",
+  "ஆன்லைன் விற்பனை",
+  "ஆன்லைனில் விற்க",
 ].map((k) => k.normalize("NFC"));
 
 // Explicit non-web tasks/deliverables that should suppress indirect contextual website inference
@@ -556,6 +584,15 @@ export function detectProjectType(rawText: string): ProjectTypeResult {
     });
   }
   const ecomMatched = ECOMMERCE_SIGNALS.filter((s) => s.re.test(text));
+  if (NATIVE_ECOMMERCE.some((k) => text.includes(k))) {
+    ecomMatched.push({
+      id: "native_ecommerce",
+      label: "mentions an online shop or e-commerce (non-English word)",
+      weight: 3,
+      explicit: true,
+      re: /$^/,
+    });
+  }
 
   let webScore = webMatched.reduce((sum, s) => sum + s.weight, 0);
   let webMaxWeight = webMatched.reduce((m, s) => Math.max(m, s.weight), 0);

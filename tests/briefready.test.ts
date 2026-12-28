@@ -10,6 +10,7 @@ import { SAMPLE_REQUESTS } from "../src/data/samples.ts";
 import {
   AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
   detectDeterministicIssues,
+  parseSingleBudgetFromSentence,
   verifyAiConflictSuggestions,
 } from "../src/services/conflicts.ts";
 import { runFallbackAnalysis } from "../src/services/fallback.ts";
@@ -25,6 +26,7 @@ import {
   splitTextIntoSentenceChunks,
   subscribeGuestUsage,
 } from "../src/services/gemini.ts";
+import { buildJudgeDemo } from "../src/services/judgeDemo.ts";
 import {
   createInitialSubFields,
   generateBrief,
@@ -3102,6 +3104,255 @@ describe("19. AI conflict check prompt, failure notice, and client reply re-chec
     }
   });
 });
+
+describe("20. Online ordering, Tanglish login, minimal vs heavy media, scope risk, fallback clarity, Hindi/Tamil & faster review", () => {
+  const src = (text: string) => [{ sourceId: "request", sourceLabel: "Request", text }];
+
+  it("flags online ordering contradiction, Tanglish login contradiction, and minimal vs heavy media tension — without flagging compatible cases", () => {
+    // Blocking contradiction: No online ordering vs ordering food from the site (+ rewording)
+    for (const req of [
+      "No online ordering. Customers should be able to order food from the site.",
+      "Orders by phone only. Buyers must be able to place orders online from our website.",
+    ]) {
+      const issues = detectDeterministicIssues("website", src(req), [], {}, []);
+      const found = issues.find((i) => i.id.includes("no-online-ordering-vs-ordering"));
+      assert.ok(found, `Expected online ordering contradiction for: ${req}`);
+      assert.equal(found.type, "contradiction");
+      assert.equal(found.severity, "blocking");
+      assert.equal(found.evidenceQuotes.length, 2);
+      for (const q of found.evidenceQuotes) {
+        assert.ok(req.includes(q.quote), `Quote must match source exactly: ${q.quote}`);
+      }
+    }
+
+    // Blocking contradiction: Tanglish login venda vs ovvoru user-kum account venum (+ rewording)
+    for (const req of [
+      "login venda. ovvoru user-kum account venum.",
+      "Account vendam. Users-ku login irukanum.",
+    ]) {
+      const issues = detectDeterministicIssues("mobile_app", src(req), [], {}, []);
+      const found = issues.find(
+        (i) => i.type === "contradiction" && i.severity === "blocking" && i.id === "det-mob-noaccounts-vs-accounts",
+      );
+      assert.ok(found, `Expected Tanglish login contradiction for: ${req}`);
+      assert.equal(found.evidenceQuotes.length, 2);
+      for (const q of found.evidenceQuotes) {
+        assert.ok(req.includes(q.quote), `Quote must match source exactly: ${q.quote}`);
+      }
+    }
+
+    // Non-blocking tension: Keep it minimal vs lots of animations and heavy video (+ rewording)
+    for (const req of [
+      "Keep it minimal. Use lots of animations and heavy video on every page.",
+      "Minimalist design only. Background video on every page.",
+    ]) {
+      const issues = detectDeterministicIssues("website", src(req), [], {}, []);
+      const found = issues.find((i) => i.id.includes("minimal-vs-heavy-media"));
+      assert.ok(found, `Expected minimal vs heavy media tension for: ${req}`);
+      assert.equal(found.type, "tension");
+      assert.equal(found.severity, "warning");
+      assert.equal(found.evidenceQuotes.length, 2);
+      for (const q of found.evidenceQuotes) {
+        assert.ok(req.includes(q.quote), `Quote must match source exactly: ${q.quote}`);
+      }
+    }
+
+    // Compatible cases must NOT be flagged
+    const compatibleCases = [
+      "No login for visitors, only admin login.",
+      "visitors-ku login venda, admin login mattum podhum.",
+      "No online ordering, just show our menu and phone number.",
+      "Keep it minimal with no heavy animations.",
+    ];
+    for (const req of compatibleCases) {
+      const issues = detectDeterministicIssues("website", src(req), [], {}, []);
+      assert.equal(
+        issues.filter(
+          (i) =>
+            i.id.includes("no-online-ordering-vs-ordering") ||
+            i.id.includes("login") ||
+            i.id.includes("noaccounts") ||
+            i.id.includes("minimal-vs-heavy-media"),
+        ).length,
+        0,
+        `Compatible case must not be flagged: ${req}`,
+      );
+    }
+  });
+
+  it("flags scope risk tension when low budget or short deadline meets large scope, quoting exact sentences and one question", () => {
+    const req = "Budget is 15k max. Need it in 3 days. 500 products with full inventory.";
+    const issues = detectDeterministicIssues("ecommerce", src(req), [], {}, []);
+    const budgetScope = issues.find((i) => i.id.includes("budget-vs-scope"));
+    const deadlineScope = issues.find((i) => i.id.includes("deadline-vs-scope"));
+    assert.ok(budgetScope, "Expected budget vs scope risk tension");
+    assert.ok(deadlineScope, "Expected deadline vs scope risk tension");
+    for (const issue of [budgetScope, deadlineScope]) {
+      assert.equal(issue.type, "tension");
+      assert.equal(issue.severity, "warning");
+      assert.ok(issue.clarificationQuestion.trim().length > 0, "Expected one clarification question");
+      assert.ok(issue.clarificationQuestion.endsWith("?"), "Clarification question must end with '?'");
+      assert.equal(issue.evidenceQuotes.length, 2);
+      for (const q of issue.evidenceQuotes) {
+        assert.ok(req.includes(q.quote), `Quote must be verbatim: ${q.quote}`);
+      }
+    }
+    assert.ok(budgetScope.evidenceQuotes.some((q) => q.quote === "Budget is 15k max."));
+    assert.ok(budgetScope.evidenceQuotes.some((q) => q.quote === "500 products with full inventory."));
+    assert.ok(deadlineScope.evidenceQuotes.some((q) => q.quote === "Need it in 3 days."));
+    assert.ok(deadlineScope.evidenceQuotes.some((q) => q.quote === "500 products with full inventory."));
+  });
+
+  it("reports 'Found, needs your approval' instead of 'Missing' for unapproved fallback budget and deadline without raising readiness score", () => {
+    const fb = runFallbackAnalysis("Budget is 20000. Launch by June 15, 2027.", "demo", [], 0, "website");
+    assert.equal(fb.readiness.score, 0, "Unapproved budget/deadline must not raise readiness score");
+    assert.ok(
+      fb.readiness.reasons.some((r) => r.includes("Budget: Found, needs your approval")),
+      `Expected Budget approval reason, got: ${JSON.stringify(fb.readiness.reasons)}`,
+    );
+    assert.ok(
+      fb.readiness.reasons.some((r) => r.includes("Deadline: Found, needs your approval")),
+      `Expected Deadline approval reason, got: ${JSON.stringify(fb.readiness.reasons)}`,
+    );
+    assert.equal(
+      fb.readiness.reasons.some((r) => /Budget missing|Deadline missing/i.test(r)),
+      false,
+      "Must not say Budget/Deadline missing when quote was found",
+    );
+  });
+
+  it("detects Hindi and Tamil website, app, online shop, and budget accurately with verbatim quotes", () => {
+    const hindiEcom = "मुझे एक ऑनलाइन दुकान चाहिए, बजट 20 हज़ार";
+    assert.equal(detectProjectType(hindiEcom).decision, "ecommerce");
+    const parsedHindiBudget = parseSingleBudgetFromSentence(hindiEcom);
+    assert.ok(parsedHindiBudget, "Expected Hindi budget to parse");
+    assert.equal(parsedHindiBudget.value, 20000);
+    assert.equal(parsedHindiBudget.currency, "INR");
+
+    const fb = runFallbackAnalysis(hindiEcom, "demo", [], 0, "ecommerce");
+    const budgetPt = fb.points.find((p) => p.checklistId === "budget");
+    assert.ok(budgetPt, "Expected fallback budget point for Hindi request");
+    assert.equal(budgetPt.quoteVerified, true);
+    assert.ok(hindiEcom.includes(budgetPt.quote), `Expected verbatim quote in source: ${budgetPt.quote}`);
+    assert.ok(budgetPt.quote.includes("बजट 20 हज़ार"));
+
+    assert.equal(detectProjectType("எங்கள் கடைக்கு ஆன்லைன் கடை வேண்டும்").decision, "ecommerce");
+    assert.equal(detectProjectType("मुझे अपनी दुकान के लिए ऐप चाहिए").decision, "mobile_app");
+    assert.equal(detectProjectType("எனக்கு இணையதளம் வேண்டும்").decision, "website");
+    assert.equal(detectProjectType("எனக்கு என் கடைக்கு ஏதாவது வேண்டும்").decision, "ambiguous");
+  });
+
+  it("provides Approve all verified (exact-quote non-conflicting only) with Undo, collapses Missing by default, and adds sticky jump bar", () => {
+    const pointCardsSrc = fs.readFileSync(path.resolve("src/components/PointCardsSection.tsx"), "utf8");
+    assert.ok(pointCardsSrc.includes("Approve all verified"));
+    assert.ok(pointCardsSrc.includes("Undo"));
+    assert.ok(pointCardsSrc.includes("eligibleApproveAllIds"));
+    assert.ok(
+      pointCardsSrc.includes("p.reviewStatus === \"pending\""),
+      "Batch approve must only target pending points",
+    );
+    assert.ok(
+      pointCardsSrc.includes('mobileOpenGroups.missing ? "space-y-2.5" : "hidden"'),
+      "Missing group must collapse by default on both mobile and desktop",
+    );
+
+    const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+    assert.ok(appSrc.includes('aria-label="Jump to section"'));
+    for (const label of ["Conflicts", "Points", "Questions", "Brief"]) {
+      assert.ok(appSrc.includes(`label: "${label}"`), `Missing jump bar link: ${label}`);
+    }
+    for (const id of ["section-conflicts", "section-points", "section-questions", "section-brief"]) {
+      assert.ok(appSrc.includes(`id="${id}"`), `Missing jump target section id: ${id}`);
+    }
+    assert.ok(appSrc.includes("handleApproveAllVerified"));
+    assert.ok(appSrc.includes("handleUndoApproveAll"));
+    assert.ok(appSrc.includes("getOpenContradictionChecklistIds"));
+  });
+});
+
+describe("21. One-click judge demo, next-step bar, visible conflicts/history, safe actions & lazy-loading", () => {
+  it("builds a zero-AI-call judge demo with an open conflict, a resolved conflict, Before vs After reply comparison, and decision history without projectId", async () => {
+    const callsBefore = getAiCallCount();
+    const demo = await buildJudgeDemo();
+    assert.equal(getAiCallCount(), callsBefore, "Judge demo must not make any AI call");
+    assert.equal(demo.state.projectId, undefined, "Judge demo must never overwrite or attach a saved projectId");
+    assert.equal(demo.state.status, "complete");
+
+    const issues = demo.state.issues ?? [];
+    assert.ok(
+      issues.some((i) => i.status === "open"),
+      "Judge demo should show at least one open conflict/tension",
+    );
+    assert.ok(
+      issues.some((i) => i.status === "resolved"),
+      "Judge demo should show at least one resolved conflict",
+    );
+    assert.ok(demo.state.replies.length >= 1, "Judge demo should include a saved client reply");
+    assert.equal(demo.replyComparison.replyNumber, 1, "Judge demo should include Before vs After reply comparison");
+    assert.ok(demo.replyComparison.items.length > 0, "Before vs After comparison should contain changed items");
+
+    const history = demo.state.historyEvents ?? [];
+    assert.ok(
+      history.some((ev) => ev.eventType === "conflict_resolved"),
+      "Decision history should include conflict_resolved",
+    );
+    assert.ok(
+      history.some((ev) => ev.eventType === "client_reply_received"),
+      "Decision history should include client_reply_received",
+    );
+  });
+
+  it("renders non-destructive judge demo button, next-step bar, open conflict count on ReadinessCard, History button on saved projects, Clear session modal, beforeunload guard, and lazy imports", () => {
+    const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+    const readinessSrc = fs.readFileSync(path.resolve("src/components/ReadinessCard.tsx"), "utf8");
+    const projectsSrc = fs.readFileSync(path.resolve("src/components/MyProjectsPanel.tsx"), "utf8");
+    const authSrc = fs.readFileSync(path.resolve("src/context/AuthContext.tsx"), "utf8");
+
+    // 1. Judge demo UI & non-destructive snapshot
+    assert.ok(appSrc.includes("See full demo (no AI call)"));
+    assert.ok(appSrc.includes("Demo preview"));
+    assert.ok(appSrc.includes("savedWorkSnapshotRef"));
+    assert.ok(appSrc.includes("handleExitJudgeDemo"));
+    assert.ok(appSrc.includes("if (isDemoPreview || !agentState || agentState.status !== \"complete\" || !agentState.projectId) return;"));
+
+    // 2. One-line Next-step bar
+    assert.ok(appSrc.includes("Next step:"));
+    assert.ok(appSrc.includes("Resolve ${openConflicts}"));
+    assert.ok(appSrc.includes("Review ${pendingPoints}"));
+    assert.ok(appSrc.includes("Send ${questionCount}"));
+    assert.ok(appSrc.includes("Download brief"));
+
+    // 3. Visible improvements
+    assert.ok(appSrc.includes('id="change-category-select"'));
+    assert.ok(readinessSrc.includes("open conflict"));
+    assert.ok(readinessSrc.includes("open conflicts"));
+    assert.ok(projectsSrc.includes("History"));
+    assert.ok(projectsSrc.includes("fetchProjectHistory(id)"));
+    assert.ok(projectsSrc.includes("<DecisionHistoryPanel"));
+
+    // 4. Safe actions (no window.confirm)
+    assert.equal(appSrc.includes("window.confirm"), false);
+    assert.ok(appSrc.includes("clearConfirmOpen"));
+    assert.ok(appSrc.includes("Clear current session?"));
+    assert.ok(appSrc.includes('addEventListener("beforeunload"'));
+    assert.ok(projectsSrc.includes("Confirm delete"));
+
+    // 5. Lazy-loading Test Lab, My Projects, and Firebase
+    assert.ok(appSrc.includes('import("./components/MyProjectsPanel.tsx")'));
+    assert.ok(appSrc.includes('import("./components/TestLabTab.tsx")'));
+    assert.equal(/^import\s+\{\s*MyProjectsPanel/m.test(appSrc), false);
+    assert.equal(/^import\s+\{\s*TestLabTab/m.test(appSrc), false);
+    assert.ok(authSrc.includes('import("firebase/auth")'));
+    assert.ok(authSrc.includes('import("../services/firebase.ts")'));
+    assert.equal(
+      /^import\s+(?!type\b)[^;]*from\s+"firebase\/auth"/m.test(authSrc),
+      false,
+      "AuthContext must not statically import runtime values from firebase/auth",
+    );
+  });
+});
+
+
 
 
 
