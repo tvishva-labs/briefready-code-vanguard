@@ -7,10 +7,12 @@ import {
   History,
   Sparkles,
 } from "lucide-react";
-import type { IssueResolution, ProjectIssue } from "../types.ts";
+import { getChecklistLabel } from "../data/checklist.ts";
+import type { IssueResolution, ProjectCategory, ProjectIssue } from "../types.ts";
 
 interface ConflictsPanelProps {
   issues: ProjectIssue[];
+  category?: ProjectCategory;
   onResolveIssue: (
     issueId: string,
     action: IssueResolution["choice"],
@@ -33,7 +35,7 @@ const RELATION_LABEL: Record<string, string> = {
   conflicts_with: "Conflicts with",
 };
 
-export function ConflictsPanel({ issues, onResolveIssue }: ConflictsPanelProps) {
+export function ConflictsPanel({ issues, category = "website", onResolveIssue }: ConflictsPanelProps) {
   const [customDrafts, setCustomDrafts] = useState<Record<string, string>>({});
   const [editingCustomId, setEditingCustomId] = useState<string | null>(null);
   const [showResolved, setShowResolved] = useState(false);
@@ -141,8 +143,8 @@ export function ConflictsPanel({ issues, onResolveIssue }: ConflictsPanelProps) 
                     </span>
                   )}
 
-                  <span className="text-[11px] font-mono text-[#94A8CE] ml-auto">
-                    {issue.involvedDecisionIds.join(", ")}
+                  <span className="text-[11px] font-medium text-[#94A8CE] ml-auto">
+                    {issue.involvedDecisionIds.map((id) => getChecklistLabel(id, category)).join(", ")}
                   </span>
                 </div>
 
@@ -158,7 +160,7 @@ export function ConflictsPanel({ issues, onResolveIssue }: ConflictsPanelProps) 
                         className="rounded-lg border border-white/10 bg-[#050C1E]/80 px-3 py-2 text-xs text-[#E6EEFF]"
                       >
                         <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#94A8CE] mb-0.5">
-                          {ev.sourceLabel} &middot; {ev.decisionId}
+                          {ev.sourceLabel} &middot; {getChecklistLabel(ev.decisionId, category)}
                         </span>
                         &ldquo;{ev.quote}&rdquo;
                       </blockquote>
@@ -189,14 +191,14 @@ export function ConflictsPanel({ issues, onResolveIssue }: ConflictsPanelProps) 
                         <button
                           type="button"
                           onClick={() => onResolveIssue(issue.id, "approve_change")}
-                          className="cta-mint rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                          className="cta-mint rounded-xl sm:rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer whitespace-normal break-words text-left leading-snug max-w-full"
                         >
                           Approve change
                         </button>
                         <button
                           type="button"
                           onClick={() => onResolveIssue(issue.id, "keep_previous")}
-                          className="cta-ghost rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                          className="cta-ghost rounded-xl sm:rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer whitespace-normal break-words text-left leading-snug max-w-full"
                         >
                           Keep previous
                         </button>
@@ -206,21 +208,21 @@ export function ConflictsPanel({ issues, onResolveIssue }: ConflictsPanelProps) 
                         <button
                           type="button"
                           onClick={() => setEditingCustomId(isEditingCustom ? null : issue.id)}
-                          className="cta-mint rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                          className="cta-mint rounded-xl sm:rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer whitespace-normal break-words text-left leading-snug max-w-full"
                         >
                           Confirm prerequisite
                         </button>
                         <button
                           type="button"
                           onClick={() => onResolveIssue(issue.id, "mark_not_required")}
-                          className="cta-ghost rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                          className="cta-ghost rounded-xl sm:rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer whitespace-normal break-words text-left leading-snug max-w-full"
                         >
                           Mark not required
                         </button>
                         <button
                           type="button"
                           onClick={() => onResolveIssue(issue.id, "clarify_with_client")}
-                          className="cta-ghost rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                          className="cta-ghost rounded-xl sm:rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer whitespace-normal break-words text-left leading-snug max-w-full"
                         >
                           Clarify with client
                         </button>
@@ -231,31 +233,31 @@ export function ConflictsPanel({ issues, onResolveIssue }: ConflictsPanelProps) 
                           <button
                             type="button"
                             onClick={() => onResolveIssue(issue.id, "keep_a")}
-                            className="cta-ghost rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer hover:border-[#00F5D4]/60"
+                            className="cta-ghost rounded-xl sm:rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer hover:border-[#00F5D4]/60 whitespace-normal break-words text-left leading-snug max-w-full"
                           >
-                            Keep A: {issue.labelA.slice(0, 32)}
+                            Keep A: {issue.labelA}
                           </button>
                         )}
                         {issue.labelB && (
                           <button
                             type="button"
                             onClick={() => onResolveIssue(issue.id, "keep_b")}
-                            className="cta-ghost rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer hover:border-[#00F5D4]/60"
+                            className="cta-ghost rounded-xl sm:rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer hover:border-[#00F5D4]/60 whitespace-normal break-words text-left leading-snug max-w-full"
                           >
-                            Keep B: {issue.labelB.slice(0, 32)}
+                            Keep B: {issue.labelB}
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => setEditingCustomId(isEditingCustom ? null : issue.id)}
-                          className="cta-ghost rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                          className="cta-ghost rounded-xl sm:rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer whitespace-normal break-words text-left leading-snug max-w-full"
                         >
                           Enter another value
                         </button>
                         <button
                           type="button"
                           onClick={() => onResolveIssue(issue.id, "dismiss")}
-                          className="rounded-full border border-white/15 px-3.5 py-1.5 text-xs text-[#94A8CE] hover:text-white cursor-pointer"
+                          className="rounded-xl sm:rounded-full border border-white/15 px-3.5 py-1.5 text-xs text-[#94A8CE] hover:text-white cursor-pointer whitespace-normal break-words text-left leading-snug max-w-full"
                         >
                           Dismiss
                         </button>

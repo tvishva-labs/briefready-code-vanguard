@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { getChecklistForCategory } from "../src/data/checklist.ts";
+import { getChecklistForCategory, getChecklistLabel } from "../src/data/checklist.ts";
 import { SAMPLE_REQUESTS } from "../src/data/samples.ts";
 import {
   detectDeterministicIssues,
@@ -2475,6 +2475,336 @@ describe("17. Readiness gating, human approval in brief, and deliverables persis
     // Empty-state copy in BriefAndDeliverables.tsx
     const briefUi = fs.readFileSync(path.resolve("src/components/BriefAndDeliverables.tsx"), "utf8");
     assert.ok(briefUi.includes("Approve requirements to add deliverables."));
+  });
+});
+
+describe("18. Contradictions, stale issues, history, category detection, fallback, and plain language", () => {
+  it("flags all 6 requested blocking contradictions (plus 2 rewordings each) quoting both sentences verbatim, in live and fallback mode, and skips compatible cases", () => {
+    const cases: Array<{
+      cat: ProjectCategory;
+      s1: string;
+      s2: string;
+      expectedId: string;
+    }> = [
+      // 1. Android only + iPad/iPhone customers must be able to use it
+      {
+        cat: "mobile_app",
+        s1: "Android only.",
+        s2: "iPad and iPhone customers must be able to use it.",
+        expectedId: "det-mob-android-only-vs-ios-only",
+      },
+      {
+        cat: "mobile_app",
+        s1: "Build this app exclusively for Android.",
+        s2: "iPhone owners should be able to install and open it.",
+        expectedId: "det-mob-android-only-vs-ios-only",
+      },
+      {
+        cat: "mobile_app",
+        s1: "We only want an app for Android.",
+        s2: "It must be compatible with iOS and iPad devices.",
+        expectedId: "det-mob-android-only-vs-ios-only",
+      },
+      // 2. don't want to take payments online + pay with their card at checkout
+      {
+        cat: "ecommerce",
+        s1: "We don't want to take payments online.",
+        s2: "Customers pay with their card at checkout.",
+        expectedId: "det-ecom-nopay-vs-checkout",
+      },
+      {
+        cat: "website",
+        s1: "We do not want to accept payments online.",
+        s2: "Buyers must pay with a debit card at checkout.",
+        expectedId: "det-web-nopay-vs-payonline",
+      },
+      {
+        cat: "ecommerce",
+        s1: "Online payments are not wanted.",
+        s2: "Visitors should pay via UPI or credit card.",
+        expectedId: "det-ecom-nopay-vs-checkout",
+      },
+      // 3. only sell digital downloads + ship every order by courier
+      {
+        cat: "ecommerce",
+        s1: "We only sell digital downloads.",
+        s2: "We ship every order by courier.",
+        expectedId: "det-cross-digital-vs-shipping",
+      },
+      {
+        cat: "website",
+        s1: "This store offers digital products only.",
+        s2: "Please dispatch all parcels via courier.",
+        expectedId: "det-cross-digital-vs-shipping",
+      },
+      {
+        cat: "mobile_app",
+        s1: "We strictly sell digital goods with no physical products.",
+        s2: "Orders need physical delivery and courier delivery tracking.",
+        expectedId: "det-cross-digital-vs-shipping",
+      },
+      // 4. Cash on delivery only + pay in full online before we dispatch
+      {
+        cat: "ecommerce",
+        s1: "Cash on delivery only.",
+        s2: "Customers must pay in full online before we dispatch.",
+        expectedId: "det-ecom-nopay-vs-checkout",
+      },
+      {
+        cat: "website",
+        s1: "We strictly accept COD only.",
+        s2: "Full payment online is required before shipping.",
+        expectedId: "det-web-nopay-vs-payonline",
+      },
+      {
+        cat: "ecommerce",
+        s1: "Only accept cash on delivery.",
+        s2: "Orders are prepaid only via online payment.",
+        expectedId: "det-ecom-nopay-vs-checkout",
+      },
+      // 5. No rush + must be live by Friday
+      {
+        cat: "website",
+        s1: "No rush on this project.",
+        s2: "It must be live by Friday.",
+        expectedId: "det-cross-deadline-vs-norush",
+      },
+      {
+        cat: "ecommerce",
+        s1: "There is no hurry to launch.",
+        s2: "The store has to be ready by Monday.",
+        expectedId: "det-cross-deadline-vs-norush",
+      },
+      {
+        cat: "mobile_app",
+        s1: "Flexible timeline, not urgent.",
+        s2: "Please launch by Thursday before the event.",
+        expectedId: "det-cross-deadline-vs-norush",
+      },
+      // 6. don't want to store any user data + remember each customer's order history
+      {
+        cat: "ecommerce",
+        s1: "We don't want to store any user data.",
+        s2: "Remember each customer's order history.",
+        expectedId: "det-cross-nodata-vs-history",
+      },
+      {
+        cat: "mobile_app",
+        s1: "Zero user data storage is allowed.",
+        s2: "Users can view their past orders anytime.",
+        expectedId: "det-cross-nodata-vs-history",
+      },
+      {
+        cat: "website",
+        s1: "Do not keep any customer info on the server.",
+        s2: "Save every customer's booking history.",
+        expectedId: "det-cross-nodata-vs-history",
+      },
+    ];
+
+    for (const c of cases) {
+      const fullText = `${c.s1} ${c.s2}`;
+      // Live deterministic detector
+      const liveIssues = detectDeterministicIssues(
+        c.cat,
+        [{ sourceId: "request", sourceLabel: "Request", text: fullText }],
+        [],
+        {},
+      );
+      const foundLive = liveIssues.find(
+        (i) => i.id === c.expectedId && i.type === "contradiction" && i.severity === "blocking",
+      );
+      assert.ok(foundLive, `Live missed ${c.expectedId} for: "${fullText}"`);
+      const liveQuotes = foundLive.evidenceQuotes.map((q) => q.quote);
+      assert.ok(liveQuotes.includes(c.s1), `Expected exact quote "${c.s1}" in ${JSON.stringify(liveQuotes)}`);
+      assert.ok(liveQuotes.includes(c.s2), `Expected exact quote "${c.s2}" in ${JSON.stringify(liveQuotes)}`);
+
+      // Fallback path
+      const fb = runFallbackAnalysis(fullText, "Live AI is unavailable.", [], 0, c.cat);
+      const foundFb = (fb.issues ?? []).find(
+        (i) => i.id === c.expectedId && i.type === "contradiction" && i.severity === "blocking",
+      );
+      assert.ok(foundFb, `Fallback missed ${c.expectedId} for: "${fullText}"`);
+    }
+
+    // Compatible cases must NOT be flagged
+    const compatible: Array<{ cat: ProjectCategory; text: string }> = [
+      { cat: "mobile_app", text: "Android first, iPhone later." },
+      { cat: "ecommerce", text: "COD for local orders, online payment for others." },
+      { cat: "website", text: "No rush on this project." },
+      { cat: "ecommerce", text: "We sell digital downloads plus optional printed books shipped by courier." },
+    ];
+    for (const neg of compatible) {
+      const issues = detectDeterministicIssues(
+        neg.cat,
+        [{ sourceId: "request", sourceLabel: "Request", text: neg.text }],
+        [],
+        {},
+      );
+      const blocking = issues.filter((i) => i.type === "contradiction" && i.severity === "blocking");
+      assert.deepEqual(blocking, [], `Unexpectedly flagged compatible case: "${neg.text}"`);
+    }
+  });
+
+  it("recalculates stale tensions/dependencies after resolving conflicts, excludes 2-3 pages from large scope, and stores distinct conflict_resolved history values", () => {
+    // 2-3 pages is NOT large scope
+    const twoPagesText = "We need a one-page website with separate pages for menu and blog. Launch next week.";
+    const initial = runFallbackAnalysis(twoPagesText, "Live AI is unavailable.", [], 0, "website");
+    const pagesConflict = (initial.issues ?? []).find(
+      (i) => i.id === "det-web-onepage-vs-multipage" && i.status === "open",
+    );
+    assert.ok(pagesConflict, "Expected one-page vs separate-pages contradiction");
+    const scopeTension2Pages = (initial.issues ?? []).find(
+      (i) => i.id === "det-cross-deadline-vs-scope" && i.status === "open",
+    );
+    assert.equal(scopeTension2Pages, undefined, "2-3 pages must not be flagged as large scope");
+
+    // Even if a stale scope tension existed before choosing "One-page website", resolving removes it
+    const withStaleTension: AgentState = {
+      ...initial,
+      issues: [
+        ...(initial.issues ?? []),
+        {
+          id: "det-cross-deadline-vs-scope",
+          type: "tension",
+          severity: "warning",
+          origin: "deterministic",
+          involvedDecisionIds: ["deadline", "pages"],
+          evidenceQuotes: [
+            {
+              quote: "separate pages",
+              sourceType: "request",
+              sourceId: "request",
+              sourceLabel: "Request",
+              decisionId: "pages",
+            },
+          ],
+          plainLanguageExplanation: "Urgent timing may be tight for separate pages.",
+          whyItMatters: "Scope tension.",
+          clarificationQuestion: "Which first?",
+          status: "open",
+          timestamp: Date.now(),
+        },
+      ],
+    };
+
+    const resolved = resolveProjectIssue(withStaleTension, pagesConflict.id, "keep_a");
+    const openQuotingSeparate = (resolved.issues ?? []).filter(
+      (i) =>
+        i.status === "open" &&
+        i.evidenceQuotes.some((q) => /separate\s+pages?/i.test(q.quote)),
+    );
+    assert.deepEqual(openQuotingSeparate, [], "No open issue may still quote 'separate pages' after choosing One-page website");
+
+    // History check: conflict_resolved oldValue must describe the conflict and differ from newValue
+    const histEvent = (resolved.historyEvents ?? []).find((h) => h.eventType === "conflict_resolved");
+    assert.ok(histEvent, "Expected conflict_resolved history event");
+    assert.ok(histEvent.oldValue?.startsWith("Conflict: "), `Expected 'Conflict: ...' oldValue, got "${histEvent.oldValue}"`);
+    assert.equal(histEvent.newValue, "One-page website");
+    assert.notEqual(histEvent.oldValue, histEvent.newValue);
+  });
+
+  it("configures npm start to serve built dist in production mode without changing npm run dev", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    assert.equal(pkg.scripts.dev, "tsx server.ts");
+    assert.match(pkg.scripts.start, /NODE_ENV=production/);
+    assert.ok(pkg.scripts.start.includes("node server.ts"));
+    const serverSrc = fs.readFileSync(path.resolve("server.ts"), "utf8");
+    assert.ok(serverSrc.includes('process.env.NODE_ENV !== "production"'));
+    assert.ok(serverSrc.includes("express.static(distPath)"));
+  });
+
+  it("classifies Swiggy-like apps, Tamil/Hindi mobile app requests, selling paintings online, and order-pay-courier while keeping bakery as website and vague asks ambiguous", () => {
+    assert.equal(detectProjectType("I want an app like Swiggy").decision, "mobile_app");
+    assert.equal(detectProjectType("ஆண்ட்ராய்டு செயலி வேண்டும் எங்கள் கடைக்கு").decision, "mobile_app");
+    assert.equal(detectProjectType("मुझे अपनी दुकान के लिए एंड्रॉइड ऐप चाहिए").decision, "mobile_app");
+    assert.equal(detectProjectType("हमारी दुकान के लिए मोबाइल ऐप बनाना है").decision, "mobile_app");
+    assert.equal(detectProjectType("Sell my paintings online").decision, "ecommerce");
+    assert.equal(
+      detectProjectType("Customers order my pickles and pay, then we courier them").decision,
+      "ecommerce",
+    );
+    // Bakery sample stays Website
+    const bakery = SAMPLE_REQUESTS.find((s) => s.id === "bakery");
+    assert.ok(bakery);
+    assert.equal(detectProjectType(bakery.text).decision, "website");
+    // Truly vague requests still ask
+    assert.equal(detectProjectType("I need an app for my shop.").decision, "ambiguous");
+    assert.equal(detectProjectType("I want something online for my business.").decision, "ambiguous");
+  });
+
+  it("extracts explicit deadlines, platforms, payment methods, and page names in fallback mode as 'Unclear - needs review' with no trailing punctuation and skips negated values", () => {
+    const text =
+      "Need an Android app with UPI, Razorpay, and Home, About Us, and Contact pages. Launch by Friday. Pages for menu and blog, not careers. No COD, not iOS.";
+    const fb = runFallbackAnalysis(text, "Live AI is unavailable.", [], 0, "website");
+    const rulePoints = fb.points.filter((p) => p.id.startsWith("fb-rule-"));
+    const quotes = rulePoints.map((p) => p.quote);
+
+    assert.ok(quotes.includes("Android"), `Expected Android in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("UPI"), `Expected UPI in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("Razorpay"), `Expected Razorpay in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("Home"), `Expected Home in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("About Us"), `Expected About Us in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("Contact"), `Expected Contact in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("by Friday"), `Expected by Friday in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("menu"), `Expected menu in ${JSON.stringify(quotes)}`);
+    assert.ok(quotes.includes("blog"), `Expected blog in ${JSON.stringify(quotes)}`);
+
+    // Negated values must NEVER be extracted
+    assert.equal(quotes.some((q) => /^careers$/i.test(q)), false, `Negated page extracted: ${JSON.stringify(quotes)}`);
+    assert.equal(quotes.some((q) => /^cod$/i.test(q)), false, `Negated payment extracted: ${JSON.stringify(quotes)}`);
+    assert.equal(quotes.some((q) => /^ios$/i.test(q)), false, `Negated platform extracted: ${JSON.stringify(quotes)}`);
+
+    // Every fallback rule point must be marked "Unclear - needs review", verified, and free of trailing punctuation
+    for (const pt of rulePoints) {
+      assert.equal(pt.kind, "unclear");
+      assert.ok(pt.text.includes("Unclear - needs review"), `Expected 'Unclear - needs review' in "${pt.text}"`);
+      assert.equal(pt.quoteVerified, true);
+      assert.equal(/[.,;:!?]$/.test(pt.quote), false, `Trailing punctuation found in quote: "${pt.quote}"`);
+      assert.ok(verifyQuoteSpan(pt.quote, text), `Quote must match source verbatim: "${pt.quote}"`);
+    }
+
+    // Negated deadline / payment / page sentences must yield zero rule points
+    const negOnly = runFallbackAnalysis(
+      "We can't launch by Friday. Don't want online payment. No blog page.",
+      "Live AI is unavailable.",
+      [],
+      0,
+      "website",
+    );
+    assert.deepEqual(negOnly.points.filter((p) => p.id.startsWith("fb-rule-")), []);
+  });
+
+  it("uses plain checklist labels instead of internal IDs, lets conflict buttons wrap, and explains partial credit on ReadinessCard", () => {
+    assert.equal(getChecklistLabel("order_fulfilment_payment", "website"), "Payment / pickup / delivery");
+    assert.equal(getChecklistLabel("target_platforms", "mobile_app"), "Target platforms");
+    assert.equal(getChecklistLabel("payment_methods", "ecommerce"), "Payment methods");
+    assert.equal(getChecklistLabel("returns_refunds", "ecommerce"), "Returns / refunds");
+    assert.equal(getChecklistLabel("custom_field_name", "website"), "Custom field name");
+
+    const conflictsSrc = fs.readFileSync(path.resolve("src/components/ConflictsPanel.tsx"), "utf8");
+    assert.ok(conflictsSrc.includes("getChecklistLabel("));
+    assert.equal(conflictsSrc.includes('issue.involvedDecisionIds.join(", ")'), false);
+    assert.equal(conflictsSrc.includes("{ev.decisionId}"), false);
+    assert.ok(conflictsSrc.includes("whitespace-normal"));
+    assert.ok(conflictsSrc.includes("break-words"));
+    assert.equal(conflictsSrc.includes(".slice(0, 32)"), false);
+
+    const historySrc = fs.readFileSync(path.resolve("src/components/DecisionHistoryPanel.tsx"), "utf8");
+    assert.ok(historySrc.includes("getChecklistLabel("));
+    assert.equal(historySrc.includes("{ev.decisionId}"), false);
+
+    const readinessSrc = fs.readFileSync(path.resolve("src/components/ReadinessCard.tsx"), "utf8");
+    assert.equal(readinessSrc.includes("decision weight resolved"), false);
+    assert.ok(readinessSrc.includes("checklist points covered"));
+    assert.ok(readinessSrc.includes("above 0"));
+    assert.ok(readinessSrc.includes("half credit"));
+
+    const testLabSrc = fs.readFileSync(path.resolve("src/components/TestLabTab.tsx"), "utf8");
+    assert.ok(testLabSrc.includes("getChecklistLabel("));
+    assert.equal(testLabSrc.includes("${exp.checklistId}:"), false);
   });
 });
 

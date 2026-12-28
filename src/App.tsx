@@ -1796,6 +1796,7 @@ export default function App() {
                     <div className={mobileResultTab === "conflicts" ? "block" : "hidden sm:block"}>
                       <ConflictsPanel
                         issues={agentState.issues ?? []}
+                        category={agentState.category ?? "website"}
                         onResolveIssue={handleResolveIssue}
                       />
                     </div>
@@ -1823,7 +1824,10 @@ export default function App() {
                     </div>
 
                     <div className={mobileResultTab === "conflicts" ? "block" : "hidden sm:block"}>
-                      <DecisionHistoryPanel events={agentState.historyEvents ?? []} />
+                      <DecisionHistoryPanel
+                        events={agentState.historyEvents ?? []}
+                        category={agentState.category ?? "website"}
+                      />
                     </div>
                   </div>
                 </div>

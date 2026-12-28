@@ -118,6 +118,25 @@ const NATIVE_WEBSITE = [
   "വെബ്സൈറ്റ്",
 ];
 
+const NATIVE_MOBILE_APP = [
+  "ஆண்ட்ராய்டு",
+  "ஐஓஎஸ்",
+  "ஐபோன்",
+  "மொபைல் செயலி",
+  "மொபைல் ஆப்",
+  "एंड्रॉइड",
+  "एंड्राइड",
+  "ऐंड्रॉइड",
+  "आईओएस",
+  "आइफ़ोन",
+  "आईफोन",
+  "मोबाइल ऐप",
+  "मोबाइल एप",
+  "मोबाइल एप्लिकेशन",
+  "एंड्रॉइड ऐप",
+  "एंड्रॉइड एप",
+].map((k) => k.normalize("NFC"));
+
 // Explicit non-web tasks/deliverables that should suppress indirect contextual website inference
 // (unless an explicit category signal is also present).
 const NON_WEB_TASK_CONTEXT =
@@ -199,6 +218,13 @@ const MOBILE_APP_SIGNALS: Signal[] = [
     explicit: false,
     re: /\b(?:push\s+notifications?|offline\s+mode|in-?app\s+purchases?|face\s?id|biometric\s+login|gps\s+tracking)\b/,
   },
+  {
+    id: "mobile_benchmark_app",
+    label: "references a well-known mobile app (Swiggy, Zomato, Uber...)",
+    weight: 3,
+    explicit: true,
+    re: /\b(?:app|apps|application)\s+(?:like|similar\s+to|clone\s+of|just\s+like)\s+(?:swiggy|zomato|uber|ola|rapido|blinkit|zepto|instamart|dunzo|urban\s*company|whatsapp|instagram|snapchat|spotify|doordash|ubereats|uber\s*eats|airbnb|tinder|duolingo|strava|tiktok|phonepe|gpay|paytm|bookmyshow|bigbasket|nykaa|meesho|flipkart|amazon)\b/,
+  },
 ];
 
 // E-commerce signals deliberately exclude bare "place orders online" / "view our products"
@@ -245,6 +271,20 @@ const ECOMMERCE_SIGNALS: Signal[] = [
     weight: 2,
     explicit: false,
     re: /\b(?:inventory\s+(?:management|tracking|sync)|stock\s+tracking|low[- ]stock\s+alerts?|order\s+tracking|shipping\s+zones?|courier\s+integration|returns?\s+and\s+refunds?|product\s+variants?|sku\s+management)\b/,
+  },
+  {
+    id: "ecom_sell_online",
+    label: "describes selling products online",
+    weight: 3,
+    explicit: true,
+    re: /\b(?:sell|selling)\s+(?:my\s+|our\s+|the\s+|handmade\s+|custom\s+|digital\s+)?[a-z]+(?:\s+[a-z]+){0,2}\s+online\b/,
+  },
+  {
+    id: "ecom_order_pay_courier",
+    label: "describes ordering, paying, and shipping/courier fulfilment",
+    weight: 3,
+    explicit: true,
+    re: /\borders?\b[^.!?\n]{0,40}\bpay\b[^.!?\n]{0,40}\b(?:courier|ship|shipped|shipping|deliver|delivered|dispatch|dispatched)\b|\b(?:buy|purchase)\s+(?:and\s+)?pay\b[^.!?\n]{0,30}\b(?:courier|ship|deliver)\b/,
   },
 ];
 
@@ -506,6 +546,15 @@ export function detectProjectType(rawText: string): ProjectTypeResult {
     });
   }
   const mobileMatched = MOBILE_APP_SIGNALS.filter((s) => s.re.test(text));
+  if (NATIVE_MOBILE_APP.some((k) => text.includes(k))) {
+    mobileMatched.push({
+      id: "native_mobile",
+      label: "mentions a mobile/Android/iOS app (non-English word)",
+      weight: 3,
+      explicit: true,
+      re: /$^/,
+    });
+  }
   const ecomMatched = ECOMMERCE_SIGNALS.filter((s) => s.re.test(text));
 
   let webScore = webMatched.reduce((sum, s) => sum + s.weight, 0);

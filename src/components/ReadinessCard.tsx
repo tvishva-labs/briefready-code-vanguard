@@ -126,11 +126,14 @@ export function ReadinessCard({ state }: ReadinessCardProps) {
                 {readiness.verdict}
               </span>
               <span className="text-xs text-[#94A8CE] tabular-nums">
-                {readiness.resolvedWeight} of {readiness.totalWeight} decision weight resolved
+                {readiness.resolvedWeight} of {readiness.totalWeight} checklist points covered
               </span>
             </div>
             <p className="text-sm text-[#D6E0F5] font-light">
               {readiness.reasons.join(" · ")}
+            </p>
+            <p className="text-[11px] text-[#94A8CE] leading-snug">
+              Unclear items earn half credit, so the score can be above 0 even when nothing is confirmed yet.
             </p>
           </div>
         </div>

@@ -12,6 +12,7 @@ import {
   Square,
   XCircle,
 } from "lucide-react";
+import { getChecklistLabel } from "../data/checklist.ts";
 import { SAMPLE_REQUESTS } from "../data/samples.ts";
 import { runAnalysis, runAnalysisFromSavedExtraction } from "../services/orchestrator.ts";
 import { runSelfChecks } from "../services/selfChecks.ts";
@@ -206,7 +207,7 @@ export function TestLabTab({
             accMatched += 1;
           } else {
             failures.push(
-              `${exp.checklistId}: expected ${exp.expectedState}, got ${actual?.state ?? "none"}`,
+              `${getChecklistLabel(exp.checklistId, result.category)}: expected ${exp.expectedState}, got ${actual?.state ?? "none"}`,
             );
           }
         }

@@ -252,6 +252,17 @@ export function getCategoryTotalWeight(category: ProjectCategory = "website"): n
   return getChecklistForCategory(category).reduce((sum, item) => sum + item.weight, 0);
 }
 
+export function getChecklistLabel(id: string, category: ProjectCategory = "website"): string {
+  const fromCategory = getChecklistForCategory(category).find((item) => item.id === id);
+  if (fromCategory) return fromCategory.label;
+  for (const list of Object.values(CHECKLIST_REGISTRY)) {
+    const found = list.find((item) => item.id === id);
+    if (found) return found.label;
+  }
+  const cleaned = id.replace(/_/g, " ").trim();
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : id;
+}
+
 export const VAGUE_TERMS_LIST = [
   "modern",
   "quickly",

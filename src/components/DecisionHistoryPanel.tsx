@@ -1,8 +1,10 @@
 import { Clock } from "lucide-react";
-import type { ProjectHistoryEvent } from "../types.ts";
+import { getChecklistLabel } from "../data/checklist.ts";
+import type { ProjectCategory, ProjectHistoryEvent } from "../types.ts";
 
 interface DecisionHistoryPanelProps {
   events: ProjectHistoryEvent[];
+  category?: ProjectCategory;
 }
 
 const EVENT_LABELS: Record<string, string> = {
@@ -29,7 +31,7 @@ function formatTime(iso: string): string {
   });
 }
 
-export function DecisionHistoryPanel({ events }: DecisionHistoryPanelProps) {
+export function DecisionHistoryPanel({ events, category = "website" }: DecisionHistoryPanelProps) {
   if (events.length === 0) return null;
 
   return (
@@ -62,8 +64,8 @@ export function DecisionHistoryPanel({ events }: DecisionHistoryPanelProps) {
               <span className="font-semibold text-white">
                 {EVENT_LABELS[ev.eventType] ?? ev.eventType}
                 {ev.decisionId ? (
-                  <span className="ml-1.5 font-mono text-[11px] text-[#38F2CF]">
-                    {ev.decisionId}
+                  <span className="ml-1.5 text-[11px] font-medium text-[#38F2CF]">
+                    {getChecklistLabel(ev.decisionId, category)}
                   </span>
                 ) : null}
               </span>

@@ -1126,25 +1126,56 @@ export function resolveProjectIssue(
       : issue,
   );
 
+  const isDecisionChange = target.type === "changed_decision" && action === "approve_change";
+  const conflictOldValue =
+    target.labelA && target.labelB
+      ? `Conflict: ${target.labelA} vs ${target.labelB}`
+      : target.previousValue ?? target.plainLanguageExplanation;
+  const rawNewValue = resolvedValue ?? action;
+  const safeOldValue = isDecisionChange
+    ? (target.previousValue ?? target.labelA ?? target.plainLanguageExplanation)
+    : conflictOldValue === rawNewValue
+      ? `Conflict: ${target.plainLanguageExplanation}`
+      : conflictOldValue;
+
   nextHistory = appendHistoryEvent(
     nextHistory,
-    target.type === "changed_decision" && action === "approve_change"
-      ? "decision_changed"
-      : "conflict_resolved",
+    isDecisionChange ? "decision_changed" : "conflict_resolved",
     {
       decisionId: targetCid ?? null,
-      oldValue: target.previousValue ?? target.labelA ?? target.plainLanguageExplanation,
-      newValue: resolvedValue ?? action,
+      oldValue: safeOldValue,
+      newValue: rawNewValue,
       sourceQuote: target.evidenceQuotes[0]?.quote ?? null,
       sourceLabel: "Human reviewer",
     },
   );
 
+  // Recalculate deterministic tensions/dependencies from the chosen value so stale issues clear
+  const sources = buildQuoteSources({ originalText: state.originalText, replies: state.replies });
+  const recalculatedIssues = detectDeterministicIssues(
+    state.category ?? "website",
+    sources,
+    nextPoints,
+    nextSubFields,
+    nextIssues,
+  ).filter((issue) => {
+    if (
+      issue.status === "open" &&
+      (issue.type === "tension" || issue.type === "dependency") &&
+      target.id === "det-web-onepage-vs-multipage" &&
+      action === "keep_a" &&
+      issue.evidenceQuotes.some((q) => /separate\s+pages?/i.test(q.quote))
+    ) {
+      return false;
+    }
+    return true;
+  });
+
   const recalculated = recalculateState(state, {
     points: nextPoints,
     subFields: nextSubFields,
     checklistApprovals: nextApprovals,
-    issues: nextIssues,
+    issues: recalculatedIssues,
     historyEvents: nextHistory,
     changedFieldKeys: targetCid ? [targetCid, getBriefFieldKeyForChecklist(targetCid, targetCid)] : [],
     briefEdited: false,

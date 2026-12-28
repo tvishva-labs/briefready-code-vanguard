@@ -256,6 +256,63 @@ const NO_RETURNS_REGEX =
 const YES_RETURNS_DAYS_REGEX =
   /(?<!n't\s)(?<!not\s)(?<!no\s)\b(?:(?:returns?|refunds?)\s+(?:are\s+)?(?:allowed|accepted|available|possible|permitted)\s+(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:allow|accept|offer|support)\s+(?:easy\s+|free\s+)?returns?\s+(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:can|may|should\s+be\s+able\s+to)\s+return\s+[^.!?\n]{0,30}(?:within|for|up\s+to)\s+\d+\s*(?:days?|weeks?)|(?:easy|free|\d+[\s-]?days?)\s+returns?(?:\s+policy)?|\breturn\s+(?:policy\s+)?(?:of\s+|within\s+)\d+\s*(?:days?|weeks?)|\d+\s*(?:days?|din|weeks?)\s+ke\s+andar\s+returns?(?:\s+(?:allowed|hoga|milega|hai))?)\b/i;
 
+const NO_ONLINE_PAYMENT_REGEX =
+  /\b(?:no\s+online\s+payments?(?:\s+(?:needed|required))?(?!\s+(?:fee|fees|charge|charges|gateway\s+fee))|online\s+payments?\s+(?:are\s+|is\s+)?not\s+(?:required|needed|wanted|accepted|allowed|enabled)|(?:don'?t|do\s+not)\s+(?:need|want|require|wish)(?:\s+to\s+(?:take|accept|collect|process|handle))?\s+(?:any\s+)?(?:online\s+payments?|payments?\s+online)|without\s+(?:any\s+)?(?:online\s+payments?|payments?\s+online)|no\s+payments?\s+(?:on\s+the\s+site|online)(?:\s+(?:needed|required))?|no\s+(?:taking|accepting)\s+payments?\s+online)\b/i;
+
+const COD_ONLY_REGEX =
+  /\b(?:cod\s+only|cash[\s-]on[\s-]delivery\s+only|only\s+(?:accept\s+|allow\s+|offer\s+|take\s+|support\s+)?(?:cash[\s-]on[\s-]delivery|cod)|strictly\s+(?:cash[\s-]on[\s-]delivery|cod)|(?:cash[\s-]on[\s-]delivery|cod)\s+exclusively|pay(?:ment)?\s+only\s+(?:on|at)\s+delivery)\b/i;
+
+const ONLINE_PAYMENT_REQ_REGEX =
+  /\b(?:mandatory\s+online\s+checkout|online\s+payment\s+checkout|(?:customers?|users?|buyers?|visitors?)\s+(?:should|must|can|will|need\s+to|have\s+to)\s+(?:be\s+able\s+to\s+)?pay\s+(?:in\s+full\s+online|upfront\s+online|online|(?:by|via|with|using)\s+(?:their\s+|a\s+|the\s+)?(?:upi|gpay|google\s+pay|phonepe|paytm|cards?|credit\s+cards?|debit\s+cards?|net\s?banking|razorpay|stripe|paypal))|pay\s+in\s+full\s+online|full\s+payment\s+online|prepaid\s+only|must\s+pay\s+(?:in\s+full\s+)?online|pay\s+(?:online\s+)?(?:by|via|with|using)\s+(?:their\s+|a\s+|the\s+)?(?:upi|gpay|google\s+pay|phonepe|paytm|cards?|credit\s+cards?|debit\s+cards?|net\s?banking|razorpay|stripe|paypal)(?:\s+at\s+checkout)?|(?<!to\s)(?<!not\s)(?<!don't\s)accept\s+(?:online\s+payments?|upi|cards?|razorpay|stripe|paypal)|pay\s+online)\b/i;
+
+const DIGITAL_ONLY_REGEX =
+  /\b(?:only\s+(?:sells?|offers?|provides?|have|has)\s+digital\s+(?:downloads?|products?|goods?|files?|items?|ebooks?)|(?:sells?|offers?|provides?)\s+digital\s+(?:downloads?|products?|goods?|files?|items?)\s+only|digital[\s-]only\s+(?:downloads?|products?|goods?|store|shop|items?)|exclusively\s+digital\s+(?:downloads?|products?|goods?|items?)|strictly\s+digital\s+(?:downloads?|products?|goods?)|no\s+physical\s+(?:products?|goods?|items?|shipping|parcels?))\b/i;
+
+const PHYSICAL_SHIPPING_REGEX =
+  /(?<!no\s)(?<!without\s)(?<!not\s)\b(?:ship\s+(?:every|all|each|physical|the|customer)?\s*(?:orders?|products?|items?|parcels?|packages?)(?:\s+(?:by|via|through)\s+(?:courier|post|mail))?|courier\s+delivery|send\s+(?:every|all|each|physical|the)?\s*(?:orders?|products?|items?|parcels?)\s+(?:by|via|through)\s+(?:courier|post|mail|shipping)|dispatch\s+(?:every|all|each|physical|the)?\s*(?:orders?|products?|items?|parcels?)\s+(?:by|via|through)\s+(?:courier|post|shipping)|physical\s+(?:delivery|shipping|dispatch)|deliver\s+(?:every|all|each)?\s*(?:orders?|products?|parcels?)?\s*(?:by|via)\s+courier|nationwide\s+shipping)\b/i;
+
+const NO_RUSH_REGEX =
+  /\b(?:no\s+rush|no\s+hurry|no\s+urgency|not\s+urgent|whenever\s+(?:it'?s\s+)?ready|no\s+strict\s+deadline)\b/i;
+
+const URGENT_DEADLINE_REGEX =
+  /\b(?:launch\s+next\s+week|next\s+week|immediately|(?<!not\s)(?<!no\s)urgent(?:ly)?|in\s+[1-5]\s+days?|within\s+(?:a\s+week|\d\s+days?)|by\s+tomorrow|tonight|asap|(?:must|needs?\s+to|has\s+to|should)\s+be\s+(?:live|ready|launched|done|finished)\s+(?:by|before)\s+(?:this\s+|next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight|the\s+weekend|end\s+of\s+(?:the\s+)?week)|(?:live|launch|ready|due|finish|deliver|ship)\s+(?:by|before)\s+(?:this\s+|next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|by\s+(?:this\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/i;
+
+const NO_USER_DATA_REGEX =
+  /\b(?:(?:don'?t|do\s+not)(?:\s+(?:want|need|wish)\s+to)?\s+(?:store|save|keep|collect|retain|record)\s+(?:any\s+)?(?:user|customer|personal|member|buyer)\s+(?:data|info(?:rmation)?|details?|records?)|no\s+(?:user|customer|personal|member|buyer)\s+(?:data|info(?:rmation)?|details?)\s+(?:should\s+be\s+|is\s+|will\s+be\s+)?(?:stored|saved|kept|collected|retained)|store\s+no\s+(?:user|customer|personal|member)\s+(?:data|info(?:rmation)?|details?)|zero\s+(?:user|customer|personal)\s+data\s+(?:storage|retention|collection)|(?:don'?t|do\s+not)\s+(?:save|store|keep|collect)\s+anything\s+about\s+(?:users?|customers?|members?|buyers?)|nothing\s+(?:about|from)\s+(?:users?|customers?)\s+(?:is|should\s+be)\s+(?:stored|saved|kept))\b/i;
+
+const ORDER_HISTORY_REGEX =
+  /(?<!don't\s)(?<!do\s+not\s)(?<!no\s)(?<!without\s)\b(?:(?:remember|save|store|keep|track|record|retain|show|view|access|maintain)\s+(?:each|every|all|the|their|a)?\s*(?:customer'?s?|user'?s?|member'?s?|buyer'?s?)?\s*(?:past\s+|previous\s+|old\s+|full\s+|entire\s+|complete\s+)?(?:order\s+history|purchase\s+history|past\s+orders?|previous\s+orders?|booking\s+history|saved\s+preferences|saved\s+addresses|profile\s+details)|(?:customer|user|member|buyer)s?'?\s+(?:order\s+history|purchase\s+history|past\s+orders?|previous\s+orders?|booking\s+history|saved\s+addresses))\b/i;
+
+function findUnnegatedSentenceQuote(
+  sources: QuoteSource[],
+  matchRegex: RegExp,
+  negationRegex: RegExp,
+  decisionId: ChecklistId,
+): IssueEvidenceQuote | null {
+  for (const src of sources) {
+    if (!src.text) continue;
+    const sentences = splitSourceSentences(src.text);
+    for (const sentence of sentences) {
+      if (!matchRegex.test(sentence)) continue;
+      if (negationRegex.test(sentence)) continue;
+      const verified = verifyQuoteAcrossSources(sentence, [src]);
+      if (!verified) continue;
+      const replyNumber = src.sourceId.startsWith("reply-")
+        ? Number(src.sourceId.replace("reply-", "")) || undefined
+        : undefined;
+      return {
+        quote: verified.matchedQuote,
+        sourceType: src.sourceId.startsWith("reply-") ? "reply" : "request",
+        sourceId: src.sourceId,
+        sourceLabel: src.sourceLabel,
+        decisionId,
+        replyNumber,
+      };
+    }
+  }
+  return null;
+}
+
 function findSnippetQuote(
   sources: QuoteSource[],
   regex: RegExp,
@@ -444,13 +501,35 @@ export function detectDeterministicIssues(
   const hasPremiumOrLargeScope = /\b(premium\s+luxury(?:\s+brand)?|luxury(?:\s+brand)?|complete\s+premium|advanced\s+(?:payment|features?)|inventory\s+management|multiple\s+integrations?|enterprise)\b/i.test(
     combined,
   );
-  const hasUrgentDeadline = /\b(launch\s+next\s+week|next\s+week|immediately|urgent(?:ly)?|in\s+[1-5]\s+days?|within\s+a\s+week|by\s+tomorrow|asap)\b/i.test(
-    combined,
-  );
-  const hasNoRush = /\bno\s+rush\b/i.test(combined);
-  const hasExtensiveScope = /\b(separate\s+pages|inventory\s+management|customer\s+accounts|advanced\s+payment|complete\s+premium|e-?commerce\s+platform)\b/i.test(
-    combined,
-  );
+  const hasUrgentDeadline = URGENT_DEADLINE_REGEX.test(combined);
+  const hasNoRush = NO_RUSH_REGEX.test(combined);
+  const pagesResolvedOnePage =
+    subFields.pages?.state === "confirmed" &&
+    /\b(?:one|single|1)[\s-]?page\b/i.test(subFields.pages.value || "");
+  const countSeparatePageList = (): number | null => {
+    const m = combined.match(/\bseparate\s+pages?\s+(?:for|including|like|such\s+as)\s+([^.!?\n;]+)/i);
+    if (m && m[1]) {
+      const cleaned = m[1]
+        .replace(/\b(?:and|or)\b/gi, ",")
+        .replace(/\b(?:with|plus|on|in|for)\s+(?:a|the|no|launch|budget)\b.*$/i, "")
+        .trim();
+      const items = cleaned
+        .split(/\s*[,&]\s*/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (items.length > 0) return items.length;
+    }
+    const collected = collectPageNames(points).names;
+    return collected.length > 0 ? collected.length : null;
+  };
+  const separatePageCount = countSeparatePageList();
+  const separatePagesCountsAsLargeScope =
+    !pagesResolvedOnePage &&
+    !(separatePageCount !== null && separatePageCount <= 3);
+  const extensiveScopeRegex = separatePagesCountsAsLargeScope
+    ? /\b(?:separate\s+pages|inventory\s+management|customer\s+accounts|advanced\s+payment|complete\s+premium|e-?commerce\s+platform)\b/i
+    : /\b(?:inventory\s+management|customer\s+accounts|advanced\s+payment|complete\s+premium|e-?commerce\s+platform)\b/i;
+  const hasExtensiveScope = extensiveScopeRegex.test(combined);
 
   // ---------------- WEBSITE RULES ----------------
   if (category === "website") {
@@ -539,17 +618,12 @@ export function detectDeterministicIssues(
 
     // 3. Handled cross-category below with sentence-level verbatim quotes (det-web-nologin-vs-memberonly).
 
-    // 4. Online payment "not required / not needed" vs request to pay online or via UPI/card/gateway
-    const webNoPayQ = findSnippetQuote(
-      sources,
-      /\b(?:no\s+online\s+payments?(?:\s+(?:needed|required))?(?!\s+(?:fee|fees|charge|charges|gateway\s+fee))|online\s+payments?\s+(?:are\s+|is\s+)?not\s+(?:required|needed)|(?:don'?t|do\s+not)\s+(?:need|want|require)\s+(?:any\s+)?online\s+payments?|without\s+(?:any\s+)?online\s+payments?|no\s+payments?\s+(?:on\s+the\s+site|online)(?:\s+(?:needed|required))?)\b/i,
-      "order_fulfilment_payment",
-    );
-    const webPayOnlineReqQ = findSnippetQuote(
-      sources,
-      /\b(?:(?:customers?|users?|buyers?|visitors?)\s+(?:should|must|can|will|need\s+to)\s+(?:be\s+able\s+to\s+)?pay\s+(?:online|(?:by|via|with|using)\s+(?:upi|gpay|google\s+pay|phonepe|paytm|cards?|credit\s+cards?|debit\s+cards?|net\s?banking|razorpay|stripe|paypal))|must\s+pay\s+online|pay\s+(?:online\s+)?(?:by|via|with|using)\s+(?:upi|gpay|google\s+pay|phonepe|paytm|cards?|credit\s+cards?|debit\s+cards?|net\s?banking|razorpay|stripe|paypal)|accept\s+(?:online\s+payments?|upi|cards?|razorpay|stripe|paypal)|pay\s+online)\b/i,
-      "order_fulfilment_payment",
-    );
+    // 4. Online payment "not required / don't want to take payments online" vs pay online/card at checkout
+    const webNoPayRegex = new RegExp(`${NO_ONLINE_PAYMENT_REGEX.source}|${COD_ONLY_REGEX.source}`, "i");
+    const webNoPayQ = findSentenceQuote(sources, webNoPayRegex, "order_fulfilment_payment");
+    const webPayOnlineReqQ =
+      findUnnegatedSentenceQuote(sources, ONLINE_PAYMENT_REQ_REGEX, webNoPayRegex, "order_fulfilment_payment") ??
+      findSnippetQuote(sources, ONLINE_PAYMENT_REQ_REGEX, "order_fulfilment_payment");
     if (
       (webNoPayQ || subFields.online_payment?.state === "not_required") &&
       webPayOnlineReqQ
@@ -571,7 +645,7 @@ export function detectDeterministicIssues(
             relationType: "conflicts_with",
             involvedDecisionIds: ["order_fulfilment_payment"],
             evidenceQuotes: [sideA, webPayOnlineReqQ],
-            plainLanguageExplanation: "One statement says online payment is not required while another asks for customers to pay online.",
+            plainLanguageExplanation: "One statement excludes online payment while another requires customers to pay online.",
             whyItMatters: "Payment gateway onboarding, checkout flows, and refund terms depend on whether online payment is enabled.",
             clarificationQuestion: "Should online payment be turned off completely, or do you want customers to pay online?",
             labelA: "Online payment not required",
@@ -679,24 +753,26 @@ export function detectDeterministicIssues(
 
   // ---------------- MOBILE APP RULES ----------------
   if (category === "mobile_app") {
-    const androidOnlyQ = findSnippetQuote(
+    const androidOnlyQ = findSentenceQuote(
       sources,
-      /\b(?:android[\s-]only|only\s+(?:on|for)\s+android|(?<!not\s)only\s+android(?!\s+(?:and|or)\b)|exclusively\s+(?:on|for)\s+android|just\s+(?:on|for)\s+android|sirf\s+android)\b/i,
+      /\b(?:android[\s-]only|only\s+(?:on|for)\s+android|only\s+(?:want|need|build|support|target|make)\s+(?:an?\s+|the\s+|this\s+)?(?:app|version|release)?\s*(?:on|for)\s+android|(?<!not\s)only\s+android(?!\s+(?:and|or)\b)|exclusively\s+(?:on|for)\s+android|just\s+(?:on|for)\s+android|sirf\s+android)\b/i,
       "target_platforms",
     );
-    const iosConflictQ = findSnippetQuote(
+    const iosConflictQ = findUnnegatedSentenceQuote(
       sources,
-      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone|ipad)|(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?(?:ios|iphone|ipad)|(?:works?|runs?)\s+on\s+(?:ios|iphone|ipad)|support\s+(?:for\s+)?(?:ios|iphone|ipad)|on\s+(?:an?\s+)?(?:ios|iphone|ipad)\s+(?:too|as\s+well)|also\s+(?:need|want)\s+(?:it\s+)?(?:on|for)\s+(?:ios|iphone|ipad)|(?:ios|iphone|ipad)\s+(?:par|pe)\s+bhi\s+chal(?:na|ega|e)?|(?:ios|iphone|ipad)\s+bhi\s+chahiye)\b/i,
+      /\b(?:ios[\s-]only|iphone[\s-]only|ipad[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone|ipad)|(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?(?:ios|iphone|ipad)|(?:works?|runs?|usable|compatible|available)\s+(?:on|with|for)\s+(?:ios|iphone|ipad)|support\s+(?:for\s+)?(?:ios|iphone|ipad)|on\s+(?:an?\s+)?(?:ios|iphone|ipad)\s+(?:too|as\s+well)|also\s+(?:need|want)\s+(?:it\s+)?(?:on|for)\s+(?:ios|iphone|ipad)|(?:ios|iphone|ipad)(?:\s+(?:and|or|&|,)\s+(?:ios|iphone|ipad))*\s+(?:users?|customers?|buyers?|people|owners?|devices?)\s+(?:must|should|need(?:s)?\s+to|have\s+to|has\s+to|can|will|may)\s+(?:be\s+able\s+to\s+)?(?:use|access|open|install|download|run|get)|(?:ios|iphone|ipad)\s+(?:par|pe)\s+bhi\s+chal(?:na|ega|e)?|(?:ios|iphone|ipad)\s+bhi\s+chahiye)\b/i,
+      /\b(?:don'?t|do\s+not|not|no|without|skip|exclude)\s+(?:need|want|require|for|on)?\s*(?:ios|iphone|ipad)\b/i,
       "target_platforms",
     );
-    const iosOnlyQ = findSnippetQuote(
+    const iosOnlyQ = findSentenceQuote(
       sources,
-      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone)|exclusively\s+(?:on|for)\s+(?:ios|iphone)|sirf\s+(?:ios|iphone))\b/i,
+      /\b(?:ios[\s-]only|iphone[\s-]only|only\s+(?:on|for)\s+(?:ios|iphone)|only\s+(?:want|need|build|support|target|make)\s+(?:an?\s+|the\s+|this\s+)?(?:app|version|release)?\s*(?:on|for)\s+(?:ios|iphone)|exclusively\s+(?:on|for)\s+(?:ios|iphone)|sirf\s+(?:ios|iphone))\b/i,
       "target_platforms",
     );
-    const androidConflictQ = findSnippetQuote(
+    const androidConflictQ = findUnnegatedSentenceQuote(
       sources,
-      /\b(?:(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?android|(?:works?|runs?)\s+on\s+android|support\s+(?:for\s+)?android|on\s+android\s+(?:too|as\s+well)|also\s+(?:need|want)\s+(?:it\s+)?(?:on|for)\s+android|android\s+(?:par|pe)\s+bhi\s+chal(?:na|ega|e)?|android\s+bhi\s+chahiye)\b/i,
+      /\b(?:(?:should|must|needs?\s+to|has\s+to|will|also)\s+(?:also\s+)?(?:work|run|be\s+available|launch|support)\s+(?:on\s+)?android|(?:works?|runs?|usable|compatible|available)\s+(?:on|with|for)\s+android|support\s+(?:for\s+)?android|on\s+android\s+(?:too|as\s+well)|also\s+(?:need|want)\s+(?:it\s+)?(?:on|for)\s+android|android\s+(?:users?|customers?|buyers?|people|owners?|devices?)\s+(?:must|should|need(?:s)?\s+to|have\s+to|has\s+to|can|will|may)\s+(?:be\s+able\s+to\s+)?(?:use|access|open|install|download|run|get)|android\s+(?:par|pe)\s+bhi\s+chal(?:na|ega|e)?|android\s+bhi\s+chahiye)\b/i,
+      /\b(?:don'?t|do\s+not|not|no|without|skip|exclude)\s+(?:need|want|require|for|on)?\s*android\b/i,
       "target_platforms",
     );
     const isDeferredIosPhase =
@@ -878,16 +954,11 @@ export function detectDeterministicIssues(
 
   // ---------------- E-COMMERCE RULES ----------------
   if (category === "ecommerce") {
-    const noOnlinePayQ = findSnippetQuote(
-      sources,
-      /\b(?:online\s+payments?\s+(?:are\s+|is\s+)?not\s+(?:required|needed)|(?:don'?t|do\s+not)\s+(?:need|want|require)\s+(?:any\s+)?online\s+payments?|no\s+online\s+payments?(?:\s+(?:needed|required))?(?!\s+(?:fee|fees|charge|charges))|without\s+(?:any\s+)?online\s+payments?|no\s+payments?\s+(?:on\s+the\s+site|online)(?:\s+(?:needed|required))?|cod\s+only|cash\s+on\s+delivery\s+only)\b/i,
-      "payment_methods",
-    );
-    const onlineCheckoutQ = findSnippetQuote(
-      sources,
-      /\b(?:mandatory\s+online\s+checkout|(?:customers?|users?|buyers?|visitors?)\s+(?:should|must|can|will|need\s+to)\s+(?:be\s+able\s+to\s+)?pay\s+(?:online|(?:by|via|with|using)\s+(?:upi|gpay|google\s+pay|phonepe|paytm|cards?|credit\s+cards?|debit\s+cards?|net\s?banking|razorpay|stripe|paypal))|pay\s+(?:online\s+)?(?:by|via|with|using)\s+(?:upi|gpay|google\s+pay|phonepe|paytm|cards?|credit\s+cards?|debit\s+cards?|net\s?banking|razorpay|stripe|paypal)|accept\s+(?:online\s+payments?|upi|cards?|razorpay|stripe|paypal)|online\s+payment\s+checkout)\b/i,
-      "payment_methods",
-    );
+    const ecomNoPayRegex = new RegExp(`${NO_ONLINE_PAYMENT_REGEX.source}|${COD_ONLY_REGEX.source}`, "i");
+    const noOnlinePayQ = findSentenceQuote(sources, ecomNoPayRegex, "payment_methods");
+    const onlineCheckoutQ =
+      findUnnegatedSentenceQuote(sources, ONLINE_PAYMENT_REQ_REGEX, ecomNoPayRegex, "payment_methods") ??
+      findSnippetQuote(sources, ONLINE_PAYMENT_REQ_REGEX, "payment_methods");
     if (noOnlinePayQ && onlineCheckoutQ) {
       detected.push(
         mergeIssueStatus(
@@ -1342,6 +1413,82 @@ export function detectDeterministicIssues(
     }
   }
 
+  // 6. Digital downloads only vs physical courier shipping (all three categories)
+  {
+    const digitalDecisionId: ChecklistId =
+      category === "ecommerce"
+        ? "shipping_delivery"
+        : category === "mobile_app"
+          ? "core_features"
+          : "order_fulfilment_payment";
+    const digitalSubField: SubFieldKey =
+      category === "ecommerce"
+        ? "shipping_delivery"
+        : category === "mobile_app"
+          ? "core_features"
+          : "order_fulfilment";
+    const digitalOnlySent = findSentenceQuote(sources, DIGITAL_ONLY_REGEX, digitalDecisionId);
+    const courierSent = findSentenceQuote(sources, PHYSICAL_SHIPPING_REGEX, digitalDecisionId);
+    if (digitalOnlySent && courierSent) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: "det-cross-digital-vs-shipping",
+            type: "contradiction",
+            severity: "blocking",
+            relationType: "conflicts_with",
+            involvedDecisionIds: [digitalDecisionId],
+            evidenceQuotes: [digitalOnlySent, courierSent],
+            plainLanguageExplanation: "The request states digital-only products while also asking to ship orders physically by courier.",
+            whyItMatters: "Digital delivery and physical courier shipping require completely different checkout, fulfilment, and tracking workflows.",
+            clarificationQuestion: "Will you sell only digital downloads, or do some/all orders need physical courier shipping?",
+            labelA: "Digital downloads only",
+            labelB: "Ship orders by courier",
+            valueA: "Digital downloads only (no shipping)",
+            valueB: "Physical shipping by courier",
+            targetChecklistId: digitalDecisionId,
+            targetSubField: digitalSubField,
+          }),
+          existingById,
+        ),
+      );
+    }
+  }
+
+  // 7. No user data storage vs remembering customer order history (all three categories)
+  {
+    const dataDecisionId: ChecklistId =
+      category === "mobile_app" ? "backend_data" : "hosting_domain";
+    const dataSubField: SubFieldKey =
+      category === "mobile_app" ? "backend_data" : "hosting_domain";
+    const noDataSent = findSentenceQuote(sources, NO_USER_DATA_REGEX, dataDecisionId);
+    const historySent = findSentenceQuote(sources, ORDER_HISTORY_REGEX, dataDecisionId);
+    if (noDataSent && historySent) {
+      detected.push(
+        mergeIssueStatus(
+          makeIssue({
+            id: "det-cross-nodata-vs-history",
+            type: "contradiction",
+            severity: "blocking",
+            relationType: "conflicts_with",
+            involvedDecisionIds: [dataDecisionId],
+            evidenceQuotes: [noDataSent, historySent],
+            plainLanguageExplanation: "The request says not to store any user data while also asking to remember customer order history.",
+            whyItMatters: "Keeping customer order history requires storing user records in a database with privacy and retention rules.",
+            clarificationQuestion: "Should the app avoid storing user data completely, or store customer accounts and order history?",
+            labelA: "Do not store user data",
+            labelB: "Store customer order history",
+            valueA: "No user data stored",
+            valueB: "Store customer order history",
+            targetChecklistId: dataDecisionId,
+            targetSubField: dataSubField,
+          }),
+          existingById,
+        ),
+      );
+    }
+  }
+
   // A. Very low budget vs premium/luxury/large scope -> TENSION (not a direct contradiction!)
   if (hasLowBudget && hasPremiumOrLargeScope && validIds.has("budget")) {
     const budgetQ = findSnippetQuote(
@@ -1388,12 +1535,10 @@ export function detectDeterministicIssues(
   // B. Urgent deadline vs "no rush" -> direct deadline contradiction
   // NOTE: "no rush" alone MUST NOT trigger any conflict!
   if (hasUrgentDeadline && hasNoRush && validIds.has("deadline")) {
-    const urgentQ = findSnippetQuote(
-      sources,
-      /\b(?:launch\s+next\s+week|next\s+week|immediately|urgent(?:ly)?|in\s+[1-5]\s+days?|within\s+a\s+week|by\s+tomorrow|asap)\b/i,
-      "deadline",
-    );
-    const noRushQ = findSnippetQuote(sources, /\bno\s+rush\b/i, "deadline");
+    const urgentQ =
+      findUnnegatedSentenceQuote(sources, URGENT_DEADLINE_REGEX, NO_RUSH_REGEX, "deadline") ??
+      findSentenceQuote(sources, URGENT_DEADLINE_REGEX, "deadline");
+    const noRushQ = findSentenceQuote(sources, NO_RUSH_REGEX, "deadline");
     if (urgentQ && noRushQ) {
       detected.push(
         mergeIssueStatus(
@@ -1420,21 +1565,13 @@ export function detectDeterministicIssues(
     }
   } else if (hasUrgentDeadline && hasExtensiveScope && validIds.has("deadline")) {
     // C. Extremely short deadline vs extensive scope -> TENSION
-    const urgentQ = findSnippetQuote(
-      sources,
-      /\b(?:launch\s+next\s+week|next\s+week|immediately|urgent(?:ly)?|in\s+[1-5]\s+days?|within\s+a\s+week|by\s+tomorrow|asap)\b/i,
-      "deadline",
-    );
+    const urgentQ = findSnippetQuote(sources, URGENT_DEADLINE_REGEX, "deadline");
     const scopeTargetId: ChecklistId = validIds.has("pages")
       ? "pages"
       : validIds.has("inventory_management")
         ? "inventory_management"
         : "deadline";
-    const scopeQ = findSnippetQuote(
-      sources,
-      /\b(?:separate\s+pages|inventory\s+management|customer\s+accounts|advanced\s+payment|complete\s+premium|e-?commerce\s+platform)\b/i,
-      scopeTargetId,
-    );
+    const scopeQ = findSnippetQuote(sources, extensiveScopeRegex, scopeTargetId);
     if (urgentQ && scopeQ) {
       detected.push(
         mergeIssueStatus(

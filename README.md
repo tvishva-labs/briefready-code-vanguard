@@ -210,7 +210,7 @@ npm start
   - Broader contradiction rules (one-page vs separate pages, no login vs user accounts, Android-only vs iPhone, no online payments vs UPI) plus rewordings and compatible negative cases
   - Separate SQLite-backed guest caps on secondary Gemini routes (without affecting `/extract`'s 20 free analyses) and per-IP sliding-window rate limits across all four `/api/gemini/*` routes including proxied `X-Forwarded-For` IP separation
   - WhatsApp share link builder (encoding, empty-questions disable, encoded URL length limit including Tamil/Hindi) and Before vs After reply comparison (improvements, honest drops, and pending changed decisions)
-  - Latest run: **62/62 tests passed** across **17 suites** (exit code `0`).
+  - Latest run: **68/68 tests passed** across **18 suites** (exit code `0`).
 - **In-app Test Lab**: Open the **Test Lab** tab, keep **Saved (0 AI calls)** selected to verify the 7 saved samples across Website, Mobile App, and E-commerce, and click **Run self-checks** to execute all **146** deterministic unit checks. Signed-in users can switch to **Run live** to test presets against Gemini.
 - **Type-check & build**: `npm run lint` (`tsc --noEmit`) and `npm run build` (`vite build`) pass cleanly.
 

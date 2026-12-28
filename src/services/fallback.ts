@@ -26,6 +26,31 @@ const EXPLICIT_DATE_REGEX =
 const EXPLICIT_PLATFORM_REGEX =
   /\b(?:Android|iOS|iPhone|iPad|Play Store|Google Play|App Store|WordPress|Shopify|WooCommerce|Magento|Webflow|Wix|Squarespace|React Native|Flutter)\b/gi;
 
+const EXPLICIT_RELATIVE_DEADLINE_REGEX =
+  /\b(?:by\s+(?:next\s+|this\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight|end\s+of\s+(?:the\s+|this\s+)?(?:week|month|year)|the\s+weekend)|within\s+(?:\d+|one|two|three|four|five|six|a)\s+(?:days?|weeks?|months?)|in\s+\d+\s+(?:days?|weeks?|months?)|(?:next|this)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|week|month)|end\s+of\s+(?:the\s+|this\s+)?(?:week|month|year)|tomorrow)\b/gi;
+
+const EXPLICIT_PAYMENT_METHOD_REGEX =
+  /\b(?:cash\s+on\s+delivery|COD|UPI|Google\s+Pay|GPay|PhonePe|Paytm|Razorpay|Stripe|PayPal|Cashfree|credit\s+cards?|debit\s+cards?|net\s*banking|bank\s+transfer|online\s+payments?|cards?)\b/gi;
+
+const PAGE_NAME_PATTERN =
+  "(?:home|about(?:\\s+us)?|contact(?:\\s+us)?|menu|shop|store|blog|gallery|careers|services|pricing|faqs?|portfolio|testimonials|privacy(?:\\s+policy)?|terms(?:\\s+and\\s+conditions)?|checkout|cart|products?|bookings?|appointments?|team|events?|news|reviews)";
+
+const PAGE_FOR_LIST_REGEX = new RegExp(
+  `\\bpages?\\s+(?:for|like|including|such\\s+as)\\s+([^.!?;]+)`,
+  "gi",
+);
+
+const PAGE_SUFFIX_LIST_REGEX = new RegExp(
+  `\\b((?:${PAGE_NAME_PATTERN})(?:\\s*(?:,\\s*(?:and|&)?|and|&|\\/)\\s*(?:the\\s+|a\\s+|an\\s+)?${PAGE_NAME_PATTERN})*)\\s+pages?\\b`,
+  "gi",
+);
+
+const SINGLE_PAGE_NAME_REGEX = new RegExp(`\\b(${PAGE_NAME_PATTERN})\\b`, "gi");
+
+function stripTrailingPunctuation(raw: string): string {
+  return raw.trim().replace(/[.,;:!?]+$/, "").trim();
+}
+
 function isBudgetSentenceNegated(sentence: string): boolean {
   const cleaned = sentence.replace(/\b(?:no|not)\s+(?:more|less|higher|lower)\s+than\b/gi, " ");
   return /\b(?:don'?t|do\s+not|doesn'?t|does\s+not|didn'?t|did\s+not|can'?t|cannot|won'?t|will\s+not|wouldn'?t|shouldn'?t|never)\s+(?:have|want|need|set|allocate|keep|afford|spend)\b|\bno\s+(?:fixed\s+|set\s+|specific\s+)?budget\s+of\b|\bwithout\s+(?:a\s+)?budget\s+of\b|\bnot\s+(?:a\s+)?budget\s+of\b|\bbudget\s+(?:is\s+)?not\b|\bnot\s+spending\b|\bno\s+money\s+for\b/i.test(
@@ -42,8 +67,10 @@ function isDateSentenceNegated(sentence: string): boolean {
   );
 }
 
-function isPlatformMentionNegated(clause: string, matchStart: number, matchEnd: number): boolean {
-  const prefix = clause.slice(0, matchStart);
+function isMentionNegated(clause: string, matchStart: number, matchEnd: number): boolean {
+  const prefix = clause
+    .slice(0, matchStart)
+    .replace(/\b(?:no|not)\s+(?:later|earlier|more|less)\s+than\b/gi, " ");
   const suffix = clause.slice(matchEnd);
   if (
     /\b(?:not|no|never|without|exclude|excluding|skip|drop|avoid|don'?t|do\s+not|doesn'?t|does\s+not|won'?t|will\s+not|can'?t|cannot|shouldn'?t|isn'?t|aren'?t|nahi)\b/i.test(
@@ -53,7 +80,7 @@ function isPlatformMentionNegated(clause: string, matchStart: number, matchEnd: 
     return true;
   }
   if (
-    /^\s*(?:par|pe)?\s*nahi\b|^\s*(?:is|are)\s+not\s+(?:needed|required|wanted|supported|included)\b|^\s*not\s+(?:needed|required|wanted|supported|included)\b/i.test(
+    /^\s*(?:par|pe)?\s*nahi\b|^\s*(?:is|are)\s+not\s+(?:needed|required|wanted|supported|included|accepted)\b|^\s*not\s+(?:needed|required|wanted|supported|included|accepted)\b/i.test(
       suffix,
     )
   ) {
@@ -74,17 +101,18 @@ function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory)
     checklistId: ChecklistId | null,
     reason: string,
   ) => {
-    const trimmed = rawQuote.trim();
+    const trimmed = stripTrailingPunctuation(rawQuote);
     if (!trimmed) return;
     const dedupeKey = `${kindLabel}:${trimmed.toLowerCase()}`;
     if (seenKeys.has(dedupeKey)) return;
     const span = verifyQuoteSpan(trimmed, text);
     if (!span) return;
-    const exactQuote = text.slice(span.start, span.end);
+    const exactQuote = stripTrailingPunctuation(text.slice(span.start, span.end));
+    if (!exactQuote) return;
     const pt: Point = {
       id: `fb-rule-${nextIdx}`,
       kind: "unclear",
-      text: `${kindLabel}: "${exactQuote}" (Needs review)`,
+      text: `${kindLabel}: "${exactQuote}" (Unclear - needs review)`,
       quote: exactQuote,
       checklistId: checklistId && validIds.has(checklistId) ? checklistId : null,
       reason,
@@ -92,7 +120,7 @@ function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory)
       sourceLabel: "Request",
       sourceId: "request",
       quoteVerified: true,
-      quoteSpan: { start: span.start, end: span.end, sourceId: "request" },
+      quoteSpan: { start: span.start, end: span.start + exactQuote.length, sourceId: "request" },
       needsHumanReview: true,
       reviewStatus: "pending",
     };
@@ -102,6 +130,13 @@ function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory)
     out.push(pt);
   };
 
+  const paymentChecklistId: ChecklistId =
+    category === "ecommerce"
+      ? "payment_methods"
+      : category === "mobile_app"
+        ? "payments"
+        : "order_fulfilment_payment";
+
   for (const sentence of splitSourceSentences(text)) {
     if (!isBudgetSentenceNegated(sentence)) {
       const rangeMatch = sentence.match(BUDGET_RANGE_REGEX);
@@ -110,7 +145,7 @@ function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory)
           "Budget mentioned",
           rangeMatch[0],
           "budget",
-          "Explicit budget range quoted by rule in fallback mode — Needs review before confirming.",
+          "Explicit budget range quoted by rule in fallback mode — Unclear - needs review before confirming.",
         );
       } else {
         const parsedBudget = parseSingleBudgetFromSentence(sentence);
@@ -119,7 +154,7 @@ function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory)
             "Budget mentioned",
             parsedBudget.raw,
             "budget",
-            "Explicit budget amount quoted by rule in fallback mode — Needs review before confirming.",
+            "Explicit budget amount quoted by rule in fallback mode — Unclear - needs review before confirming.",
           );
         }
       }
@@ -132,7 +167,7 @@ function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory)
           "Date mentioned",
           parsedDeadline.raw,
           "deadline",
-          "Explicit date quoted by rule in fallback mode — Needs review before confirming.",
+          "Explicit date quoted by rule in fallback mode — Unclear - needs review before confirming.",
         );
       } else {
         for (const dateMatch of sentence.matchAll(EXPLICIT_DATE_REGEX)) {
@@ -141,7 +176,7 @@ function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory)
               "Date mentioned",
               dateMatch[0],
               "deadline",
-              "Explicit date quoted by rule in fallback mode — Needs review before confirming.",
+              "Explicit date quoted by rule in fallback mode — Unclear - needs review before confirming.",
             );
           }
         }
@@ -149,18 +184,103 @@ function extractRuleBasedFallbackPoints(text: string, category: ProjectCategory)
     }
 
     const clauses = sentence.split(/[,;]|\b(?:but|however|while|whereas|instead)\b/i);
+    const sentenceHasPaymentContext =
+      /\b(?:pay|paid|paying|payment|payments|checkout|accept|upi|cod|online|credit|debit|razorpay|stripe|paypal|cashfree|paytm|phonepe|gpay)\b/i.test(
+        sentence,
+      );
+
     for (const clause of clauses) {
       for (const platMatch of clause.matchAll(EXPLICIT_PLATFORM_REGEX)) {
         const value = platMatch[0];
         const start = platMatch.index ?? 0;
-        if (!value || isPlatformMentionNegated(clause, start, start + value.length)) continue;
+        if (!value || isMentionNegated(clause, start, start + value.length)) continue;
         pushExactPoint(
           "Platform mentioned",
           value,
           "target_platforms",
-          "Explicit platform name quoted by rule in fallback mode — Needs review before confirming.",
+          "Explicit platform name quoted by rule in fallback mode — Unclear - needs review before confirming.",
         );
       }
+
+      if (!isDateSentenceNegated(clause)) {
+        for (const dlMatch of clause.matchAll(EXPLICIT_RELATIVE_DEADLINE_REGEX)) {
+          const value = dlMatch[0];
+          const start = dlMatch.index ?? 0;
+          if (!value || isMentionNegated(clause, start, start + value.length)) continue;
+          pushExactPoint(
+            "Deadline mentioned",
+            value,
+            "deadline",
+            "Explicit deadline quoted by rule in fallback mode — Unclear - needs review before confirming.",
+          );
+        }
+      }
+
+      for (const payMatch of clause.matchAll(EXPLICIT_PAYMENT_METHOD_REGEX)) {
+        const value = payMatch[0];
+        const start = payMatch.index ?? 0;
+        if (!value || isMentionNegated(clause, start, start + value.length)) continue;
+        if (/^cards?$/i.test(value) && !sentenceHasPaymentContext) continue;
+        pushExactPoint(
+          "Payment method mentioned",
+          value,
+          paymentChecklistId,
+          "Explicit payment method quoted by rule in fallback mode — Unclear - needs review before confirming.",
+        );
+      }
+    }
+
+    const extractPagesFromSlice = (listText: string, leadingContext: string) => {
+      const subClauses = listText.split(/\b(?:but|however|while|whereas|instead)\b/i);
+      for (let sci = 0; sci < subClauses.length; sci += 1) {
+        const sc = subClauses[sci];
+        const basePrefix = sci === 0 ? leadingContext : "";
+        const commaSegments = sc.split(/[,;]/);
+        for (let ci = 0; ci < commaSegments.length; ci += 1) {
+          const seg = commaSegments[ci];
+          const segPrefix = ci === 0 ? basePrefix : "";
+          const combined = segPrefix ? `${segPrefix} ${seg}` : seg;
+          const offset = segPrefix ? segPrefix.length + 1 : 0;
+          for (const pageMatch of seg.matchAll(SINGLE_PAGE_NAME_REGEX)) {
+            const pageName = pageMatch[1];
+            const relStart = pageMatch.index ?? 0;
+            if (!pageName) continue;
+            if (isMentionNegated(combined, offset + relStart, offset + relStart + pageName.length)) {
+              continue;
+            }
+            pushExactPoint(
+              "Page mentioned",
+              pageName,
+              "pages",
+              "Explicit page name quoted by rule in fallback mode — Unclear - needs review before confirming.",
+            );
+          }
+        }
+      }
+    };
+
+    // Pattern 1: "pages for menu and blog"
+    for (const m of sentence.matchAll(PAGE_FOR_LIST_REGEX)) {
+      const listSlice = m[1];
+      if (!listSlice) continue;
+      const matchStart = m.index ?? 0;
+      const prevClause = sentence
+        .slice(0, matchStart)
+        .split(/[,;]|\b(?:but|however|while|whereas|instead)\b/i)
+        .pop() ?? "";
+      extractPagesFromSlice(listSlice, prevClause);
+    }
+
+    // Pattern 2: "Home, About, and Contact pages" / "menu page"
+    for (const m of sentence.matchAll(PAGE_SUFFIX_LIST_REGEX)) {
+      const listSlice = m[1];
+      if (!listSlice) continue;
+      const matchStart = m.index ?? 0;
+      const prevClause = sentence
+        .slice(0, matchStart)
+        .split(/[,;]|\b(?:but|however|while|whereas|instead)\b/i)
+        .pop() ?? "";
+      extractPagesFromSlice(listSlice, prevClause);
     }
   }
 
