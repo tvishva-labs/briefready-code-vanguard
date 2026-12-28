@@ -390,6 +390,9 @@ export interface AgentState {
   historyEvents?: ProjectHistoryEvent[];
   projectId?: string;
   projectName?: string;
+  partialResult?: boolean;
+  partialWarning?: string;
+  failedChunks?: string[];
 }
 
 export interface SampleExpectedDecision {
@@ -425,6 +428,8 @@ export interface RawExtractionPoint {
 export interface RawExtractionResult {
   projectType: string;
   points: RawExtractionPoint[];
+  truncated?: boolean;
+  salvagedCount?: number;
 }
 
 export interface RawReplyDecision {

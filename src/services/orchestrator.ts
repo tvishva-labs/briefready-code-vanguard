@@ -15,11 +15,15 @@ import {
   verifyAiConflictSuggestions,
 } from "./conflicts.ts";
 import {
+  CHUNK_THRESHOLD_CHARS,
   correctQuotesWithGemini,
   detectConflictsWithGemini,
   extractPointsWithGemini,
   extractReplyWithGemini,
+  formatFallbackReason,
   GeminiServiceError,
+  generateAnalysisId,
+  splitTextIntoSentenceChunks,
 } from "./gemini.ts";
 import { rankQuestions } from "./ranker.ts";
 import { calculateReadiness } from "./readiness.ts";
@@ -1189,6 +1193,9 @@ async function buildAnalysisFromExtraction(
     detectionReason?: string;
     detectionMixed?: boolean;
     savedConflicts?: RawConflictSuggestion[];
+    partialResult?: boolean;
+    partialWarning?: string;
+    failedChunks?: string[];
   },
 ): Promise<AgentState> {
   const detectedProjectType = CATEGORY_LABELS[category];
@@ -1484,6 +1491,13 @@ async function buildAnalysisFromExtraction(
     totalElapsedMs: Math.max(1, Math.round(performance.now() - totalStart)),
     issues,
     historyEvents: initialHistory,
+    ...(options.partialResult
+      ? {
+          partialResult: true,
+          partialWarning: options.partialWarning,
+          failedChunks: options.failedChunks,
+        }
+      : {}),
   };
 }
 
@@ -1770,21 +1784,102 @@ export async function runAnalysis(
     );
   }
 
-  // Tool 3: extractPoints (ONE Gemini extraction call per analysis)
+  // Tool 3: extractPoints (single call for normal requests; sequential sentence-boundary chunks for long requests)
   const t3 = performance.now();
+  const isLongRequest = text.length > CHUNK_THRESHOLD_CHARS && !options.simulateFailure;
+  const chunks = isLongRequest ? splitTextIntoSentenceChunks(text, 700, 900) : [text];
+  const analysisId = chunks.length > 1 ? generateAnalysisId() : undefined;
+
   let rawExtraction: RawExtractionResult;
+  let partialResult = false;
+  let partialWarning: string | undefined;
+  const failedChunks: string[] = [];
+  let lastChunkErr: unknown = null;
+
   try {
-    rawExtraction = await extractPointsWithGemini(
-      text,
-      Boolean(options.simulateFailure),
-      activeCategory,
-    );
+    if (chunks.length === 1) {
+      rawExtraction = await extractPointsWithGemini(
+        text,
+        Boolean(options.simulateFailure),
+        activeCategory,
+      );
+      if (rawExtraction.truncated) {
+        partialResult = true;
+        partialWarning = "Response was cut off (token limit). Showing the verified points recovered so far.";
+      }
+    } else {
+      pushStep({
+        tool: "extractPoints",
+        summary: `Splitting long request (${text.length} chars) into ${chunks.length} sentence-safe sections`,
+        elapsedMs: 1,
+        status: "ok",
+      });
+      const mergedPoints: RawExtractionResult["points"] = [];
+      const seenQuotes = new Map<string, number>();
+      let anyTruncated = false;
+
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i];
+        try {
+          const chunkRes = await extractPointsWithGemini(chunk, false, activeCategory, { analysisId });
+          if (chunkRes.truncated) anyTruncated = true;
+          for (const pt of chunkRes.points) {
+            const normQ = normalise(pt.quote);
+            if (!normQ) continue;
+            const existingIdx = seenQuotes.get(normQ);
+            if (existingIdx === undefined) {
+              seenQuotes.set(normQ, mergedPoints.length);
+              mergedPoints.push(pt);
+            } else if (!mergedPoints[existingIdx].checklistId && pt.checklistId) {
+              mergedPoints[existingIdx] = pt;
+            }
+          }
+          pushStep({
+            tool: "extractPoints",
+            summary: `Section ${i + 1} of ${chunks.length} extracted (${chunkRes.points.length} point${chunkRes.points.length === 1 ? "" : "s"}${chunkRes.truncated ? ", truncated" : ""})`,
+            elapsedMs: Math.max(1, Math.round(performance.now() - t3)),
+            status: chunkRes.truncated ? "warn" : "ok",
+          });
+        } catch (err) {
+          if (err instanceof GeminiServiceError && err.code === "GUEST_LIMIT") {
+            throw err;
+          }
+          lastChunkErr = err;
+          failedChunks.push(chunk);
+          pushStep({
+            tool: "extractPoints",
+            summary: `Section ${i + 1} of ${chunks.length} failed (${formatFallbackReason(err)}) — keeping other verified sections`,
+            elapsedMs: Math.max(1, Math.round(performance.now() - t3)),
+            status: "warn",
+          });
+        }
+      }
+
+      if (failedChunks.length === chunks.length) {
+        throw lastChunkErr ?? new Error("All sections of the request failed extraction.");
+      }
+
+      rawExtraction = {
+        projectType: categoryLabel,
+        points: mergedPoints.map((p, idx) => ({ ...p, id: `p${idx + 1}` })),
+        ...(anyTruncated ? { truncated: true } : {}),
+      };
+
+      if (failedChunks.length > 0 || anyTruncated) {
+        partialResult = true;
+        partialWarning =
+          failedChunks.length > 0
+            ? `${chunks.length - failedChunks.length} of ${chunks.length} sections analysed. ${failedChunks.length} section${failedChunks.length === 1 ? "" : "s"} could not be analysed (${formatFallbackReason(lastChunkErr)}).`
+            : "Part of the response was cut off (token limit). Showing all verified points recovered.";
+      }
+    }
   } catch (err) {
     if (err instanceof GeminiServiceError && err.code === "GUEST_LIMIT") {
       throw err;
     }
+    const isSimulated = err instanceof GeminiServiceError && err.code === "SIMULATED_FAILURE";
     const is429 = err instanceof GeminiServiceError && (err.status === 429 || err.code === "RATE_LIMIT");
-    const reason = err instanceof Error ? err.message : "Gemini extraction unavailable.";
+    const reason = formatFallbackReason(err);
 
     if (is429 && callbacks.onRateLimitWait) {
       const waitSeconds = err.retryAfterSeconds ?? 15;
@@ -1799,12 +1894,14 @@ export async function runAnalysis(
     } else {
       pushStep({
         tool: "extractPoints",
-        summary: is429
-          ? "Rate limit (429) hit — switching to rule-based fallback mode"
-          : "Extraction call failed after retry — switching to rule-based fallback mode",
+        summary: isSimulated
+          ? "Demo mode active — switching to rule-based fallback (no AI call made)"
+          : is429
+            ? "Rate limit (429) hit — switching to rule-based fallback mode"
+            : `Extraction call failed after retry (${reason}) — switching to rule-based fallback mode`,
         detail: reason,
         elapsedMs: Math.max(1, Math.round(performance.now() - t3)),
-        status: "error",
+        status: isSimulated ? "warn" : "error",
       });
     }
 
@@ -1821,15 +1918,119 @@ export async function runAnalysis(
     steps,
     pushStep,
     totalStart,
-    { allowQuoteCorrection: true, simulateFailure: options.simulateFailure, ...detectionMeta },
+    {
+      allowQuoteCorrection: true,
+      simulateFailure: options.simulateFailure,
+      partialResult,
+      partialWarning,
+      failedChunks: failedChunks.length > 0 ? failedChunks : undefined,
+      ...detectionMeta,
+    },
   );
 
-  // Store successful live result in session cache
-  if (finalState.status === "complete" && !finalState.fallbackMode) {
+  // Store ONLY complete, non-partial live results in session cache
+  if (finalState.status === "complete" && !finalState.fallbackMode && !finalState.partialResult) {
     analysisCache.set(cacheKey, finalState);
   }
 
   return finalState;
+}
+
+/**
+ * Retries only the failed sections of a partial result and merges newly verified points
+ * into the existing analysis state against the FULL original request text.
+ */
+export async function retryFailedChunks(
+  state: AgentState,
+  options: { simulateFailure?: boolean } = {},
+): Promise<{ nextState: AgentState; error?: string }> {
+  const category: ProjectCategory = state.category ?? "website";
+  const pending = state.failedChunks ?? [];
+  if (pending.length === 0) {
+    return { nextState: state };
+  }
+
+  const analysisId = generateAnalysisId();
+  const stillFailed: string[] = [];
+  const recoveredPoints: Point[] = [];
+  const existingQuotes = new Set(state.points.map((p) => normalise(p.quote)).filter(Boolean));
+  let lastError: unknown = null;
+
+  for (const chunk of pending) {
+    try {
+      const res = await extractPointsWithGemini(
+        chunk,
+        Boolean(options.simulateFailure),
+        category,
+        { analysisId },
+      );
+      for (const rp of res.points) {
+        const normQ = normalise(rp.quote);
+        if (!normQ || existingQuotes.has(normQ)) continue;
+        existingQuotes.add(normQ);
+        recoveredPoints.push({
+          id: `retry-${state.points.length + recoveredPoints.length + 1}`,
+          kind: rp.kind === "requirement" || rp.kind === "context_fact" || rp.kind === "unclear" ? rp.kind : "unclear",
+          text: String(rp.text || "").trim(),
+          quote: String(rp.quote || "").trim(),
+          checklistId: normalizeChecklistId(rp.checklistId, category),
+          reason: rp.reason ? String(rp.reason).trim() : undefined,
+          vagueTerms: Array.isArray(rp.vagueTerms) ? rp.vagueTerms.map(String) : [],
+          sourceLabel: "Request",
+          sourceId: "request",
+          quoteVerified: false,
+          quoteSpan: null,
+          needsHumanReview: false,
+          reviewStatus: "pending",
+        });
+      }
+    } catch (err) {
+      if (err instanceof GeminiServiceError && err.code === "GUEST_LIMIT") {
+        throw err;
+      }
+      lastError = err;
+      stillFailed.push(chunk);
+    }
+  }
+
+  if (recoveredPoints.length === 0 && stillFailed.length === pending.length) {
+    return {
+      nextState: state,
+      error: lastError ? formatFallbackReason(lastError) : "Could not analyse the remaining sections.",
+    };
+  }
+
+  const validated = validateEvidence(recoveredPoints, state.originalText, "request");
+  const merged = downgradeVagueOnlyPoints([...state.points, ...validated.points]);
+  const nextSubFields = syncSubFieldsFromPoints({ ...state.subFields }, validated.points, category);
+  const nextState = recalculateState(state, {
+    points: merged,
+    subFields: nextSubFields,
+  });
+
+  const step: AgentStep = {
+    id: nextState.steps.length + 1,
+    tool: "extractPoints",
+    summary:
+      stillFailed.length === 0
+        ? `Retried remaining section(s) — recovered ${validated.matchedCount} verified point(s)`
+        : `Retried remaining section(s) — recovered ${validated.matchedCount}, ${stillFailed.length} still pending`,
+    elapsedMs: 1,
+    status: stillFailed.length === 0 ? "ok" : "warn",
+  };
+
+  return {
+    nextState: {
+      ...nextState,
+      steps: [...nextState.steps, step],
+      partialResult: stillFailed.length > 0,
+      partialWarning:
+        stillFailed.length > 0
+          ? `${stillFailed.length} section${stillFailed.length === 1 ? "" : "s"} still could not be analysed (${formatFallbackReason(lastError)}).`
+          : undefined,
+      failedChunks: stillFailed.length > 0 ? stillFailed : undefined,
+    },
+  };
 }
 
 /**

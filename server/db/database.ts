@@ -3,11 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { GUEST_ANALYSIS_LIMIT } from "../../src/data/limits.ts";
+
+export { GUEST_ANALYSIS_LIMIT };
 export type ProjectCategory = "website" | "mobile_app" | "ecommerce";
 
 export const VALID_CATEGORIES = new Set<ProjectCategory>(["website", "mobile_app", "ecommerce"]);
 export const CURRENT_SCHEMA_VERSION = 1;
-export const GUEST_ANALYSIS_LIMIT = 5;
 
 export const GUEST_ROUTE_LIMITS = {
   "correct-quotes": 15,

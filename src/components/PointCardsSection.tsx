@@ -299,7 +299,7 @@ export function PointCardsSection({
                       className="block text-[11px] font-medium text-[#CBD5E1] mb-1"
                       htmlFor={`edit-quote-${pt.id}`}
                     >
-                      Evidence quote (exact text from original request or a client reply)
+                      Client&apos;s exact words (copy from their message or reply)
                     </label>
                     <textarea
                       id={`edit-quote-${pt.id}`}
@@ -309,6 +309,9 @@ export function PointCardsSection({
                       placeholder="Paste exact wording from the request or client reply"
                       className="w-full rounded-lg border border-white/20 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
                     />
+                    <p className="mt-1 text-[11px] text-[#94A8CE]">
+                      No message about this yet? Click Add client reply and paste what the client said.
+                    </p>
                     {!quoteIsValid ? (
                       <div className="mt-1.5 space-y-2">
                         <p className="text-[11px] text-[#FDA4AF]">{UNMATCHED_QUOTE_MESSAGE}</p>
@@ -413,6 +416,14 @@ export function PointCardsSection({
                 </button>
               )}
             </div>
+            {badgeKind === "unclear" &&
+              onResolveUnclear &&
+              (!editEvidenceQuote.trim() ||
+                !verifyQuoteAcrossSources(editEvidenceQuote.trim(), quoteSources)) && (
+                <p className="text-[11px] text-[#FDA4AF]">
+                  Save &amp; approve is disabled: these words are not in any client message.
+                </p>
+              )}
           </div>
         ) : (
           <>
@@ -757,7 +768,7 @@ export function PointCardsSection({
                           className="block text-[11px] font-medium text-[#CBD5E1]"
                           htmlFor={`edit-miss-quote-${d.checklistId}`}
                         >
-                          Evidence quote (exact text from request or a client reply)
+                          Client&apos;s exact words (copy from their message or reply)
                         </label>
                         <textarea
                           id={`edit-miss-quote-${d.checklistId}`}
@@ -767,6 +778,9 @@ export function PointCardsSection({
                           placeholder="Paste exact wording from the request or client reply"
                           className="w-full rounded-lg border border-white/20 bg-[#040A1A] px-3 py-1.5 text-xs text-[#E2ECFF]"
                         />
+                        <p className="text-[11px] text-[#94A8CE]">
+                          No message about this yet? Click Add client reply and paste what the client said.
+                        </p>
                         {!liveMissingMatch ? (
                           <p className="text-[11px] text-[#FDA4AF]">{UNMATCHED_QUOTE_MESSAGE}</p>
                         ) : missingVagueCheck.isVagueOnly ? (
@@ -830,6 +844,16 @@ export function PointCardsSection({
                             </button>
                           )}
                         </div>
+                        {!canConfirmMissing && (
+                          <p className="text-[11px] text-[#FDA4AF]">
+                            Save &amp; approve is disabled:{" "}
+                            {!editValue.trim() || isChecklistPlaceholderValue(editValue)
+                              ? "value is empty."
+                              : !liveMissingMatch
+                                ? "these words are not in any client message."
+                                : "value is too vague."}
+                          </p>
+                        )}
                       </div>
                     );
                   })() : (

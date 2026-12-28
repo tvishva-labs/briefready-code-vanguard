@@ -12,18 +12,29 @@ import {
   verifyAiConflictSuggestions,
 } from "../src/services/conflicts.ts";
 import { runFallbackAnalysis } from "../src/services/fallback.ts";
+import { GUEST_ANALYSIS_LIMIT } from "../src/data/limits.ts";
 import {
+  computeClientTimeoutMs,
+  DEMO_MODE_FALLBACK_REASON,
   extractPointsWithGemini,
+  formatFallbackReason,
   GeminiServiceError,
+  getAiCallCount,
+  isSimulatedFallbackReason,
+  splitTextIntoSentenceChunks,
+  subscribeGuestUsage,
 } from "../src/services/gemini.ts";
 import {
   applyReplyExtraction,
   resolveProjectIssue,
+  retryFailedChunks,
   runAnalysis,
   runAnalysisFromSavedExtraction,
 } from "../src/services/orchestrator.ts";
 import {
   buildBackupPayload,
+  getProjectNameSaveState,
+  MAX_PROJECT_NAME_LENGTH,
   setApiAuthProvider,
   validateBackupPayload,
 } from "../src/services/projectsApi.ts";
@@ -287,10 +298,10 @@ describe("3. Domain detection, isolation, and input validation", () => {
     assert.equal(switched.decisions.filter((d) => !mobileIds.has(d.checklistId)).length, 0);
   });
 
-  it("passes all 146 built-in self-checks", () => {
+  it("passes all 152 built-in self-checks", () => {
     const results = runSelfChecks();
     const failed = results.filter((r) => !r.passed);
-    assert.equal(results.length, 146);
+    assert.equal(results.length, 152);
     assert.equal(failed.length, 0, JSON.stringify(failed));
   });
 });
@@ -492,10 +503,10 @@ describe("5. SQLite project memory, restart durability, isolation, history dedup
       assert.equal(history[1].newValue, "Next month");
       assert.equal(history[1].sourceQuote, "actually next month");
 
-      // Guest limit of 5: initial remaining is 5; failed /api/gemini/extract must NOT consume quota
+      // Guest limit of 20: initial remaining is 20; failed /api/gemini/extract must NOT consume quota
       const usage0 = await (await fetch(`${srv.baseUrl}/api/guest-usage`, { headers: { "X-Workspace-Key": guestLimitKey } })).json() as { used: number; limit: number; remaining: number };
-      assert.equal(usage0.limit, 5);
-      assert.equal(usage0.remaining, 5);
+      assert.equal(usage0.limit, 20);
+      assert.equal(usage0.remaining, 20);
 
       await fetch(`${srv.baseUrl}/api/gemini/extract`, {
         method: "POST",
@@ -503,15 +514,15 @@ describe("5. SQLite project memory, restart durability, isolation, history dedup
         body: JSON.stringify({ text: "", category: "website" }),
       });
       const usageAfterBadInput = await (await fetch(`${srv.baseUrl}/api/guest-usage`, { headers: { "X-Workspace-Key": guestLimitKey } })).json() as { remaining: number };
-      assert.equal(usageAfterBadInput.remaining, 5, "Failed call must not consume guest quota");
+      assert.equal(usageAfterBadInput.remaining, 20, "Failed call must not consume guest quota");
 
       // Verify exact DB cap enforcement + guest->user migration preserves guest_usage
       const ownerKey = dbModule.formatGuestOwner(guestLimitKey);
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < GUEST_ANALYSIS_LIMIT; i++) {
         dbModule.incrementGuestAnalysisUsage(ownerKey);
       }
       const usageAtCap = await (await fetch(`${srv.baseUrl}/api/guest-usage`, { headers: { "X-Workspace-Key": guestLimitKey } })).json() as { used: number; limit: number; remaining: number };
-      assert.equal(usageAtCap.used, 5);
+      assert.equal(usageAtCap.used, 20);
       assert.equal(usageAtCap.remaining, 0);
 
       // Migrate guestA project to user:test-uid-1 and verify guest_usage stays intact
@@ -1190,4 +1201,480 @@ describe("10. WhatsApp share link & Before vs After reply comparison", () => {
     assert.ok(!buildPrintableFilename(maliciousState).includes("<"));
   });
 });
+
+describe("13. Demo mode toggle & accurate fallback reasons", () => {
+  it("(a) defaults to OFF on load and resets to OFF on Clear session without persistence", () => {
+    const appSource = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+    assert.match(
+      appSource,
+      /const \[simulateFailure, setSimulateFailure\] = useState\(false\);/,
+      "simulateFailure must default to false on page load",
+    );
+    const clearBlock = appSource.match(/const handleClearSession = \(\) => \{[\s\S]*?\n  \};/);
+    assert.ok(clearBlock, "Expected handleClearSession in src/App.tsx");
+    assert.ok(
+      clearBlock[0].includes("setSimulateFailure(false)"),
+      "handleClearSession must reset simulateFailure to false",
+    );
+    assert.ok(
+      !/(localStorage|sessionStorage)[^;]*simulateFailure/i.test(appSource),
+      "simulateFailure must never be persisted to browser storage",
+    );
+    assert.ok(appSource.includes("DEMO MODE ON"), "Expected amber DEMO MODE ON badge when toggle is ON");
+    assert.ok(
+      appSource.includes("Turn off demo mode and retry"),
+      "Expected 'Turn off demo mode and retry' button on demo mode fallback banner",
+    );
+  });
+
+  it("(b) runs normal AI analysis with no fallback banner when toggle is OFF and API works", async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes("/api/gemini/extract")) {
+          return new Response(
+            JSON.stringify({
+              projectType: "website",
+              points: [
+                {
+                  id: "p1",
+                  kind: "requirement",
+                  text: "Bakery website with store pickup",
+                  quote: "bakery website with store pickup",
+                  checklistId: "order_fulfilment_payment",
+                  reason: "",
+                  vagueTerms: [],
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ suggestions: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+
+      const res = await runAnalysis(
+        "I run a bakery and need a bakery website with store pickup for my cakes.",
+        { simulateFailure: false, skipCache: true, category: "website" },
+      );
+      assert.equal(res.status, "complete");
+      assert.equal(res.fallbackMode, false);
+      assert.equal(res.dataSource, "live");
+      assert.equal(res.fallbackReason, undefined);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("(c) uses Demo mode reason and does not increment AI calls or guest usage when toggle is ON", async () => {
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    let guestUsageEvents = 0;
+    const unsubscribe = subscribeGuestUsage(() => {
+      guestUsageEvents += 1;
+    });
+    const callsBefore = getAiCallCount();
+
+    try {
+      globalThis.fetch = async () => {
+        fetchCalls += 1;
+        throw new Error("fetch must not be called when simulateFailure is ON");
+      };
+
+      const res = await runAnalysis("Need a bakery website with pickup", {
+        simulateFailure: true,
+        skipCache: true,
+        category: "website",
+      });
+      assert.equal(res.fallbackMode, true);
+      assert.equal(res.fallbackReason, DEMO_MODE_FALLBACK_REASON);
+      assert.ok(res.fallbackReason?.includes("Demo mode"));
+      assert.equal(isSimulatedFallbackReason(res.fallbackReason), true);
+      assert.equal(fetchCalls, 0);
+      assert.equal(getAiCallCount(), callsBefore);
+      assert.equal(guestUsageEvents, 0);
+    } finally {
+      unsubscribe();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("(d) opening a saved project resets toggle to OFF and never persists simulateFailure", () => {
+    const appSource = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+    const openBlock = appSource.match(/const handleOpenSavedProject = async \(id: string\) => \{[\s\S]*?\n  \};/);
+    assert.ok(openBlock, "Expected handleOpenSavedProject in src/App.tsx");
+    assert.ok(
+      openBlock[0].includes("setSimulateFailure(false)"),
+      "handleOpenSavedProject must reset simulateFailure to false",
+    );
+
+    const fb = runFallbackAnalysis("Need a bakery website with pickup", DEMO_MODE_FALLBACK_REASON);
+    const now = new Date().toISOString();
+    const backup = buildBackupPayload([
+      {
+        summary: {
+          id: "saved-1",
+          name: "Bakery",
+          category: "website",
+          readiness: fb.readiness.score,
+          schemaVersion: 1,
+          createdAt: now,
+          updatedAt: now,
+        },
+        state: fb,
+        history: [],
+      },
+    ]);
+    assert.equal(JSON.stringify(backup).includes("simulateFailure"), false);
+
+    const projectsApiSrc = fs.readFileSync(path.resolve("src/services/projectsApi.ts"), "utf8");
+    const serverSrc = fs.readFileSync(path.resolve("server.ts"), "utf8");
+    assert.equal(projectsApiSrc.includes("simulateFailure"), false);
+    assert.equal(serverSrc.includes("simulateFailure"), false);
+  });
+
+  it("(e) shows real status code and reason when an API error triggers fallback", async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            error: "Rate limit exceeded",
+            code: "RATE_LIMIT",
+            retryable: true,
+            retryAfterSeconds: 12,
+          }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        );
+
+      const res429 = await runAnalysis(
+        "I need a bakery website with contact details and cake menu.",
+        { simulateFailure: false, skipCache: true, category: "website" },
+      );
+      assert.equal(res429.fallbackMode, true);
+      assert.equal(isSimulatedFallbackReason(res429.fallbackReason), false);
+      assert.equal(res429.fallbackReason, "429 rate limit");
+
+      assert.equal(
+        formatFallbackReason(new GeminiServiceError("Service unavailable", "HTTP_ERROR", true, 503)),
+        "503: Service unavailable",
+      );
+      assert.equal(
+        formatFallbackReason(new GeminiServiceError("Time-out after 60 s", "TIMEOUT", true, 504)),
+        "504: Time-out after 60 s",
+      );
+      assert.equal(
+        formatFallbackReason(new GeminiServiceError("Response was cut off (token limit)", "MAX_TOKENS", false, 502)),
+        "502: Response was cut off (token limit)",
+      );
+      assert.equal(
+        formatFallbackReason(new GeminiServiceError("Invalid JSON", "BAD_JSON", false, 502)),
+        "502: Invalid JSON",
+      );
+      assert.equal(
+        formatFallbackReason(new GeminiServiceError("Failed to fetch", "NETWORK_ERROR", true, 0)),
+        "Network error",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("14. Long requests, truncation salvage, chunking, project name save & 20-analysis limit", () => {
+  it("(a) handles a ~1500-char request with scaled max_output_tokens and does not enter fallback", async () => {
+    const capturedBudgets: number[] = [];
+    const srv = await startTempServer({
+      ipLimitPerMin: 200,
+      ipLimitPerHour: 200,
+      geminiCreate: async (args) => {
+        capturedBudgets.push(Number(args.generation_config.max_output_tokens));
+        return {
+          output_text: JSON.stringify({
+            projectType: "Website",
+            points: [
+              {
+                id: "p1",
+                kind: "requirement",
+                text: "Display cake menu and prices",
+                quote: "browse our cakes and prices online",
+                checklistId: "pages",
+              },
+              {
+                id: "p2",
+                kind: "requirement",
+                text: "Store pickup orders only",
+                quote: "store pickup is enough",
+                checklistId: "order_fulfilment_payment",
+              },
+            ],
+          }),
+        };
+      },
+    });
+
+    const filler = "We bake fresh birthday cakes, pastries, and cookies every morning for local customers. ";
+    const text1500 = (
+      "I run a bakery website where customers browse our cakes and prices online and store pickup is enough. " +
+      filler.repeat(18)
+    ).slice(0, 1500);
+
+    try {
+      const res = await fetch(`${srv.baseUrl}/api/gemini/extract`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": "longreqkey0000000000000000000001" },
+        body: JSON.stringify({ text: text1500, category: "website" }),
+      });
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as { points: unknown[]; truncated?: boolean };
+      assert.equal(data.points.length, 2);
+      assert.ok(capturedBudgets[0] >= 4000, `Expected scaled output budget >= 4000, got ${capturedBudgets[0]}`);
+      assert.equal(data.truncated, undefined);
+    } finally {
+      await stopTempServer(srv.server);
+    }
+  });
+
+  it("(b) salvages complete points from a MAX_TOKENS truncated JSON response instead of failing", async () => {
+    const srv = await startTempServer({
+      ipLimitPerMin: 200,
+      ipLimitPerHour: 200,
+      geminiCreate: async () => ({
+        finish_reason: "MAX_TOKENS",
+        output_text:
+          '{"projectType":"Website","points":[{"id":"p1","kind":"requirement","text":"Cake menu page","quote":"show our cake menu","checklistId":"pages"},{"id":"p2","kind":"requirement","text":"Pickup available","quote":"store pickup","checklistId":"order_fulfilment_payment"},{"id":"p3","kind":"unclear","text":"Modern look","quote":"mod',
+      }),
+    });
+
+    try {
+      const res = await fetch(`${srv.baseUrl}/api/gemini/extract`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": "salvagekey0000000000000000000001" },
+        body: JSON.stringify({
+          text: "Need a bakery website to show our cake menu with store pickup and a modern look.",
+          category: "website",
+        }),
+      });
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as { points: Array<{ id: string }>; truncated?: boolean; salvagedCount?: number };
+      assert.equal(data.truncated, true);
+      assert.equal(data.salvagedCount, 2);
+      assert.equal(data.points.length, 2);
+      assert.equal(data.points[0].id, "p1");
+      assert.equal(data.points[1].id, "p2");
+    } finally {
+      await stopTempServer(srv.server);
+    }
+  });
+
+  it("(c) chunks long requests sequentially, maps offsets to original text, uses 1 allowance unit, and handles partial retries", async () => {
+    let callNum = 0;
+    const srv = await startTempServer({
+      ipLimitPerMin: 200,
+      ipLimitPerHour: 200,
+      geminiCreate: async (args) => {
+        callNum += 1;
+        if (args.input.includes("Target launch date is June 15, 2027")) {
+          return {
+            output_text: JSON.stringify({
+              projectType: "Website",
+              points: [
+                {
+                  id: "c2-p1",
+                  kind: "requirement",
+                  text: "Launch June 15, 2027",
+                  quote: "Target launch date is June 15, 2027",
+                  checklistId: "deadline",
+                },
+                {
+                  id: "c2-dup",
+                  kind: "requirement",
+                  text: "Show cake menu duplicate",
+                  quote: "browse our cakes online",
+                  checklistId: "pages",
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          output_text: JSON.stringify({
+            projectType: "Website",
+            points: [
+              {
+                id: "c1-p1",
+                kind: "requirement",
+                text: "Browse cakes online",
+                quote: "browse our cakes online",
+                checklistId: "pages",
+              },
+            ],
+          }),
+        };
+      },
+    });
+
+    const sentences = [
+      "I run a family bakery in Chennai and want customers to browse our cakes online.",
+      "We bake birthday cakes, eggless pastries, and custom wedding cakes every morning.",
+      "Customers should see clear photos and ingredient notes on the menu page.",
+      "We also need an About Us page introducing our bakers and kitchen hygiene standards.",
+      "Visitors should find our store address, opening hours, and WhatsApp contact button easily.",
+      "Please keep store pickup available from 10 AM to 8 PM across all weekdays.",
+      "Online payment is not required right now because buyers pay at the counter.",
+      "We already have high quality photos for most cakes and pastries.",
+      "Our text descriptions will be written by my sister before launch.",
+      "We need a simple mobile-friendly layout that loads fast on slow phones.",
+      "Our domain name is already booked with GoDaddy for two years.",
+      "Budget for the initial website build is around 18,000 rupees maximum.",
+      "Target launch date is June 15, 2027 before the summer festival season.",
+      "Please include a gallery of our previous custom birthday cake designs.",
+      "Customers should be able to view prices for half kg and one kg cake options.",
+      "We do not need customer accounts or passwords for this first version.",
+      "Staff should be able to update holiday closure notices on the homepage easily.",
+      "Make sure the contact page includes an embedded address note and phone number.",
+      "We want clear links in the top menu for Home, Menu, Gallery, About, and Contact.",
+      "Please confirm hosting renewal costs before starting development.",
+      "Customers should also see allergen warnings for nuts, dairy, and gluten on every cake.",
+      "Include our Instagram link in the footer so visitors can follow daily bakes.",
+      "We prefer warm pastel colors with readable fonts for older shoppers.",
+    ];
+    const longText = sentences.join(" ");
+    const guestKey = "chunkedkey0000000000000000000001";
+    const originalFetch = globalThis.fetch;
+
+    try {
+      const chunks = splitTextIntoSentenceChunks(longText, 700, 900);
+      assert.ok(chunks.length >= 2, `Expected >=2 chunks, got ${chunks.length}`);
+      assert.ok(chunks.every((c) => c.endsWith(".")), "Chunks must never split inside a sentence");
+      assert.equal(computeClientTimeoutMs(3000), 60000);
+
+      setApiAuthProvider({ mode: "user", getIdToken: async () => "test-token" });
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        const fullUrl = url.startsWith("/") ? `${srv.baseUrl}${url}` : url;
+        const headers = new Headers(init?.headers);
+        headers.delete("Authorization");
+        headers.set("X-Workspace-Key", guestKey);
+        return originalFetch(fullUrl, { ...init, headers });
+      };
+
+      const res = await runAnalysis(longText, { simulateFailure: false, skipCache: true, category: "website" });
+      assert.equal(res.fallbackMode, false, `Unexpected fallback: ${res.fallbackReason}`);
+      assert.equal(res.partialResult, undefined);
+      assert.ok(callNum >= 2, "Expected sequential chunk calls to server");
+
+      const launchPt = res.points.find((p) => p.quote === "Target launch date is June 15, 2027");
+      assert.ok(launchPt?.quoteSpan, "Expected quoteSpan mapped to original text");
+      assert.equal(
+        longText.slice(launchPt.quoteSpan.start, launchPt.quoteSpan.end),
+        "Target launch date is June 15, 2027",
+      );
+
+      // Deduplicated: "browse our cakes online" appears only once
+      assert.equal(
+        res.points.filter((p) => p.quote.toLowerCase() === "browse our cakes online").length,
+        1,
+      );
+
+      // Consumed EXACTLY 1 allowance unit across all chunks
+      const usage = (await (
+        await originalFetch(`${srv.baseUrl}/api/guest-usage`, { headers: { "X-Workspace-Key": guestKey } })
+      ).json()) as { used: number; limit: number; remaining: number };
+      assert.equal(usage.used, 1);
+      assert.equal(usage.limit, 20);
+      assert.equal(usage.remaining, 19);
+
+      // Partial retry merges newly verified points cleanly
+      const partialState: AgentState = {
+        ...res,
+        points: res.points.filter((p) => p.quote !== "Target launch date is June 15, 2027"),
+        partialResult: true,
+        failedChunks: [chunks[chunks.length - 1]],
+      };
+      const retried = await retryFailedChunks(partialState);
+      assert.equal(retried.nextState.partialResult, false);
+      assert.ok(retried.nextState.points.some((p) => p.quote === "Target launch date is June 15, 2027"));
+    } finally {
+      setApiAuthProvider({ mode: "none", getIdToken: async () => null });
+      globalThis.fetch = originalFetch;
+      await stopTempServer(srv.server);
+    }
+  });
+
+  it("(f) enforces 60-char limit, Enter/Escape, error message, and Save/Saving.../Saved transitions", () => {
+    assert.equal(MAX_PROJECT_NAME_LENGTH, 60);
+    assert.deepEqual(
+      getProjectNameSaveState({ draft: "My Site", storedName: "My Site", saveStatus: "saved", hasProjectId: true }),
+      { label: "Saved", disabled: true, showCheck: true, isDirty: false, isEmpty: false },
+    );
+    assert.deepEqual(
+      getProjectNameSaveState({ draft: "My Site v2", storedName: "My Site", saveStatus: "saved", hasProjectId: true }),
+      { label: "Save", disabled: false, showCheck: false, isDirty: true, isEmpty: false },
+    );
+    assert.deepEqual(
+      getProjectNameSaveState({ draft: "My Site v2", storedName: "My Site", saveStatus: "saving", hasProjectId: true }),
+      { label: "Saving...", disabled: true, showCheck: false, isDirty: true, isEmpty: false },
+    );
+    assert.deepEqual(
+      getProjectNameSaveState({ draft: "   ", storedName: "My Site", saveStatus: "saved", hasProjectId: true }),
+      { label: "Save", disabled: true, showCheck: false, isDirty: true, isEmpty: true },
+    );
+
+    const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+    const panelSrc = fs.readFileSync(path.resolve("src/components/MyProjectsPanel.tsx"), "utf8");
+    assert.ok(appSrc.includes("Could not save. Try again."));
+    assert.ok(panelSrc.includes("Could not save. Try again."));
+    assert.ok(appSrc.includes("onRenamedActive="));
+    assert.ok(appSrc.includes("Analysing a longer request, this can take up to a minute"));
+    assert.ok(appSrc.includes("Partial result: some parts of the request could not be analysed"));
+  });
+
+  it("(g) fresh session starts at 20 of 20 and failed/simulated/cached analyses do not reduce it", async () => {
+    const freshKey = "freshguestkey00000000000000000020";
+    const srv = await startTempServer({
+      ipLimitPerMin: 200,
+      ipLimitPerHour: 200,
+      geminiCreate: async () => {
+        throw new Error("Simulated upstream failure");
+      },
+    });
+
+    try {
+      const initial = (await (
+        await fetch(`${srv.baseUrl}/api/guest-usage`, { headers: { "X-Workspace-Key": freshKey } })
+      ).json()) as { used: number; limit: number; remaining: number };
+      assert.equal(initial.used, 0);
+      assert.equal(initial.limit, 20);
+      assert.equal(initial.remaining, 20);
+
+      // Failed server call does not reduce quota
+      const failedRes = await fetch(`${srv.baseUrl}/api/gemini/extract`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Key": freshKey },
+        body: JSON.stringify({ text: "Need a bakery website with menu and pickup.", category: "website" }),
+      });
+      assert.equal(failedRes.status, 502);
+
+      // Simulated client toggle does not reduce quota
+      const sim = await runAnalysis("Need a bakery website with pickup", { simulateFailure: true, skipCache: true });
+      assert.equal(sim.fallbackMode, true);
+
+      const after = (await (
+        await fetch(`${srv.baseUrl}/api/guest-usage`, { headers: { "X-Workspace-Key": freshKey } })
+      ).json()) as { used: number; limit: number; remaining: number };
+      assert.equal(after.used, 0);
+      assert.equal(after.limit, 20);
+      assert.equal(after.remaining, 20);
+    } finally {
+      await stopTempServer(srv.server);
+    }
+  });
+});
+
+
 

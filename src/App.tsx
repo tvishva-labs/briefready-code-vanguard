@@ -34,10 +34,14 @@ import { RobotMascot3D, type RobotMood } from "./components/RobotMascot3D.tsx";
 import { TestLabTab } from "./components/TestLabTab.tsx";
 import { useAuth } from "./context/AuthContext.tsx";
 import { CATEGORY_LABELS } from "./data/checklist.ts";
+import { GUEST_ANALYSIS_LIMIT } from "./data/limits.ts";
 import { SAMPLE_REQUESTS } from "./data/samples.ts";
 import {
+  DEMO_MODE_FALLBACK_REASON,
   GeminiServiceError,
   getAiCallCount,
+  isSimulatedFallbackReason,
+  LONG_REQUEST_NOTICE_CHARS,
   subscribeAiCallCount,
   subscribeGuestUsage,
 } from "./services/gemini.ts";
@@ -50,6 +54,7 @@ import {
   recalculateState,
   resolveProjectIssue,
   resolveUnclearPoint,
+  retryFailedChunks,
   runAnalysis,
   runAnalysisFromSavedExtraction,
   updateChecklistDecision,
@@ -63,8 +68,10 @@ import {
   fetchProjectHistory,
   fetchSavedProject,
   fetchStorageInfo,
+  getProjectNameSaveState,
   hasStoredWorkspaceKey,
   listSavedProjects,
+  MAX_PROJECT_NAME_LENGTH,
   type StorageInfo,
   updateSavedProject,
 } from "./services/projectsApi.ts";
@@ -136,8 +143,8 @@ export default function App() {
 
   const [guestUsage, setGuestUsage] = useState<{ used: number; limit: number; remaining: number }>({
     used: 0,
-    limit: 5,
-    remaining: 5,
+    limit: GUEST_ANALYSIS_LIMIT,
+    remaining: GUEST_ANALYSIS_LIMIT,
   });
   const [guestModalOpen, setGuestModalOpen] = useState(false);
   const [guestModalReason, setGuestModalReason] = useState<GuestLimitModalReason>("limit");
@@ -331,6 +338,7 @@ export default function App() {
   const runAnalysisForText = async (
     textToRun: string,
     overrideCategory?: ProjectCategory,
+    overrideSimulateFailure?: boolean,
   ) => {
     if (!textToRun.trim() || inFlightRef.current || isAnalysing) return;
     if (!overrideCategory && cooldownRemaining > 0) return;
@@ -340,6 +348,9 @@ export default function App() {
       openGuestLimitPopup("limit");
       return;
     }
+
+    const effectiveSimulateFailure =
+      overrideSimulateFailure !== undefined ? overrideSimulateFailure : simulateFailure;
 
     inFlightRef.current = true;
     setIsAnalysing(true);
@@ -353,7 +364,7 @@ export default function App() {
     try {
       const result = await runAnalysis(
         textToRun,
-        { simulateFailure, category: overrideCategory },
+        { simulateFailure: effectiveSimulateFailure, category: overrideCategory },
         {
           onStep: (step) => {
             setLiveSteps((prev) => [...prev, step]);
@@ -418,10 +429,17 @@ export default function App() {
 
   const handleSaveProject = async () => {
     if (!agentState || agentState.status !== "complete" || saveInFlightRef.current) return;
-    saveInFlightRef.current = true;
     const category = agentState.category ?? "website";
-    const fallbackName = `${CATEGORY_LABELS[category]}: ${agentState.originalText.slice(0, 42).trim()}`;
-    const name = (projectNameDraft.trim() || agentState.projectName || fallbackName).slice(0, 120);
+    const trimmedDraft = projectNameDraft.trim().slice(0, MAX_PROJECT_NAME_LENGTH);
+    if (agentState.projectId && !trimmedDraft) {
+      return;
+    }
+    const fallbackName = `${CATEGORY_LABELS[category]}: ${agentState.originalText.slice(0, 42).trim()}`.slice(
+      0,
+      MAX_PROJECT_NAME_LENGTH,
+    );
+    const name = (trimmedDraft || agentState.projectName || fallbackName).slice(0, MAX_PROJECT_NAME_LENGTH);
+    saveInFlightRef.current = true;
     setSaveStatus("saving");
     setSaveError(undefined);
     try {
@@ -439,6 +457,7 @@ export default function App() {
         lastSavedSigRef.current = sig;
         lastSavedHistCountRef.current = allHist.length;
         setAgentState((prev) => (prev ? { ...prev, projectName: name } : prev));
+        setProjectNameDraft(name);
       } else {
         const created = await createSavedProject({
           name,
@@ -467,9 +486,9 @@ export default function App() {
       }
       setSaveStatus("saved");
       await refreshProjects();
-    } catch (err) {
+    } catch {
       setSaveStatus("error");
-      setSaveError(err instanceof Error ? err.message : "Could not save project.");
+      setSaveError("Could not save. Try again.");
     } finally {
       saveInFlightRef.current = false;
     }
@@ -503,6 +522,7 @@ export default function App() {
         projectName: record.name,
         historyEvents: history.length > 0 ? history : (record.state.historyEvents ?? []),
       };
+      setSimulateFailure(false);
       setRequestText(restored.originalText || "");
       setSelectedSampleId("");
       setReplyComparison(null);
@@ -527,6 +547,42 @@ export default function App() {
 
   const handleAnalyse = async () => {
     await runAnalysisForText(requestText);
+  };
+
+  const handleTurnOffDemoAndRetry = async () => {
+    setSimulateFailure(false);
+    if (requestText.trim()) {
+      await runAnalysisForText(requestText, undefined, false);
+    }
+  };
+
+  const handleRetryPartial = async () => {
+    if (!agentState || inFlightRef.current || isAnalysing) return;
+    if (!agentState.failedChunks || agentState.failedChunks.length === 0) {
+      await runAnalysisForText(agentState.originalText || requestText, agentState.category);
+      return;
+    }
+    inFlightRef.current = true;
+    setIsAnalysing(true);
+    setAnalysisError(undefined);
+    try {
+      const { nextState, error } = await retryFailedChunks(agentState, { simulateFailure });
+      setAgentState(nextState);
+      if (error) {
+        setAnalysisError(error);
+      }
+    } catch (err) {
+      if (err instanceof GeminiServiceError && err.code === "GUEST_LIMIT") {
+        setGuestUsage((prev) => ({ used: prev.limit, limit: prev.limit, remaining: 0 }));
+        openGuestLimitPopup("limit");
+        void refreshGuestUsage();
+        return;
+      }
+      setAnalysisError(err instanceof Error ? err.message : "Could not retry remaining sections.");
+    } finally {
+      inFlightRef.current = false;
+      setIsAnalysing(false);
+    }
   };
 
   const handleSelectCategory = async (category: ProjectCategory) => {
@@ -556,6 +612,7 @@ export default function App() {
     rateLimitResolveRef.current?.();
     rateLimitResolveRef.current = null;
     setRateLimitInfo(null);
+    setSimulateFailure(false);
     setRequestText("");
     setSelectedSampleId("");
     setAgentState(null);
@@ -587,6 +644,7 @@ export default function App() {
         return;
       }
       clearAnalysisCache();
+      setSimulateFailure(false);
       setRequestText("");
       setSelectedSampleId("");
       setAgentState(null);
@@ -1056,6 +1114,16 @@ export default function App() {
                           </button>
                         )}
 
+                        {simulateFailure && (
+                          <span
+                            role="status"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[#FBBF24]/70 bg-[#FBBF24]/20 px-3 py-1 text-[11px] font-bold tracking-wider uppercase text-[#FEF08A] whitespace-nowrap shrink-0"
+                          >
+                            <AlertTriangle className="h-3.5 w-3.5 text-[#FBBF24]" aria-hidden="true" />
+                            DEMO MODE ON
+                          </span>
+                        )}
+
                         <button
                           type="button"
                           onClick={handleAnalyse}
@@ -1187,28 +1255,104 @@ export default function App() {
               )}
 
               {/* Fallback mode banner */}
-              {agentState?.fallbackMode && (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-[#FBBF24]/55 bg-[#FBBF24]/12 px-4 py-3 flex items-start gap-2.5 text-sm text-[#FEF08A] animate-card-in shadow-[0_0_24px_rgba(245,158,11,0.14)]"
-                >
-                  <AlertTriangle className="mt-0.5 h-4 w-4 text-[#FBBF24] shrink-0" aria-hidden="true" />
-                  <div>
-                    <span className="font-semibold">
-                      AI extraction unavailable. Limited rule-based mode. It cannot extract requirements like the AI workflow.
-                    </span>
-                    {agentState.fallbackReason && (
-                      <span className="block text-xs mt-0.5 text-[#FDE68A]/85">
-                        Reason: {agentState.fallbackReason}
-                      </span>
+              {agentState?.fallbackMode && (() => {
+                const isDemoFallback = isSimulatedFallbackReason(agentState.fallbackReason);
+                return (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-[#FBBF24]/55 bg-[#FBBF24]/12 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm text-[#FEF08A] animate-card-in shadow-[0_0_24px_rgba(245,158,11,0.14)]"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 text-[#FBBF24] shrink-0" aria-hidden="true" />
+                      <div className="min-w-0">
+                        {isDemoFallback ? (
+                          <>
+                            <span className="font-semibold">
+                              {DEMO_MODE_FALLBACK_REASON}
+                            </span>
+                            <span className="block text-xs mt-0.5 text-[#FDE68A]/85">
+                              Limited rule-based mode is active. No AI call was made and no free analysis was used.
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="font-semibold">
+                              AI extraction unavailable. Limited rule-based mode. It cannot extract requirements like the AI workflow.
+                            </span>
+                            {agentState.fallbackReason && (
+                              <span className="block text-xs mt-0.5 text-[#FDE68A]/85">
+                                Reason: {agentState.fallbackReason}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {isDemoFallback ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleTurnOffDemoAndRetry()}
+                        disabled={isAnalysing || !requestText.trim()}
+                        className="rounded-full border border-[#FBBF24]/60 bg-[#FBBF24]/20 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#FBBF24]/30 disabled:opacity-45 cursor-pointer shrink-0"
+                      >
+                        Turn off demo mode and retry
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleAnalyse()}
+                        disabled={isAnalyseBlocked}
+                        className="rounded-full border border-[#FBBF24]/60 bg-[#FBBF24]/20 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#FBBF24]/30 disabled:opacity-45 cursor-pointer shrink-0"
+                      >
+                        Retry
+                      </button>
                     )}
                   </div>
+                );
+              })()}
+
+              {/* Partial result banner (preserves verified points obtained so far) */}
+              {!isAnalysing && agentState?.partialResult && !agentState.fallbackMode && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#FBBF24]/55 bg-[#FBBF24]/12 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm text-[#FEF08A] animate-card-in"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 text-[#FBBF24] shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <span className="font-semibold">
+                        Partial result: some parts of the request could not be analysed
+                      </span>
+                      {agentState.partialWarning && (
+                        <span className="block text-xs mt-0.5 text-[#FDE68A]/85">
+                          {agentState.partialWarning}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRetryPartial()}
+                    disabled={isAnalysing}
+                    className="rounded-full border border-[#FBBF24]/60 bg-[#FBBF24]/20 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#FBBF24]/30 disabled:opacity-45 cursor-pointer shrink-0"
+                  >
+                    Try again
+                  </button>
                 </div>
               )}
 
               {/* Loading state with live steps */}
               {isAnalysing && (
                 <div className="space-y-4">
+                  {requestText.trim().length > LONG_REQUEST_NOTICE_CHARS && (
+                    <div
+                      role="status"
+                      className="rounded-xl border border-[#38BDF8]/45 bg-[#38BDF8]/10 px-4 py-2.5 flex items-center gap-2 text-xs sm:text-sm text-[#E0F2FE]"
+                    >
+                      <Clock className="h-4 w-4 text-[#38BDF8] shrink-0" aria-hidden="true" />
+                      <span>Analysing a longer request, this can take up to a minute</span>
+                    </div>
+                  )}
                   {liveSteps.length > 0 && <AgentStepsPanel steps={liveSteps} totalElapsedMs={0} />}
                   <AnalysisSkeleton />
                 </div>
@@ -1313,48 +1457,70 @@ export default function App() {
 
                     <span className="hidden sm:inline-block h-4 w-px bg-white/15 mx-1" aria-hidden="true" />
 
-                    <input
-                      type="text"
-                      value={projectNameDraft}
-                      onChange={(e) => setProjectNameDraft(e.target.value)}
-                      placeholder={agentState.projectName || "Project name..."}
-                      aria-label="Project name"
-                      className="rounded-full border border-white/15 bg-[#050C1E] px-3 py-1 text-xs text-white placeholder:text-[#6B7DA3] focus:border-[#00F5D4]/60 focus:outline-none w-40"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveProject()}
-                      disabled={saveStatus === "saving"}
-                      className="cta-mint inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-medium disabled:opacity-50 cursor-pointer"
-                    >
-                      {saveStatus === "saving" ? (
-                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                      ) : saveStatus === "saved" ? (
-                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                      ) : (
-                        <Save className="h-3 w-3" aria-hidden="true" />
-                      )}
-                      {saveStatus === "saving"
-                        ? "Saving…"
-                        : saveStatus === "saved"
-                          ? "Saved"
-                          : agentState.projectId
-                            ? "Save changes"
-                            : "Save Project"}
-                    </button>
-                    {saveStatus === "error" && (
-                      <div role="alert" className="inline-flex flex-wrap items-center gap-2 text-[11px] text-[#FDA4AF]">
-                        <span className="font-semibold text-[#FB7185]">Not saved</span>
-                        {saveError && <span>&mdash; {saveError}</span>}
-                        <button
-                          type="button"
-                          onClick={() => void handleSaveProject()}
-                          className="rounded-full border border-[#F43F5E]/50 bg-[#F43F5E]/15 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-[#F43F5E]/30 cursor-pointer"
-                        >
-                          Retry
-                        </button>
-                      </div>
-                    )}
+                    {(() => {
+                      const nameVisual = getProjectNameSaveState({
+                        draft: projectNameDraft,
+                        storedName: agentState.projectName,
+                        saveStatus,
+                        hasProjectId: Boolean(agentState.projectId),
+                      });
+                      return (
+                        <>
+                          <input
+                            type="text"
+                            maxLength={MAX_PROJECT_NAME_LENGTH}
+                            value={projectNameDraft}
+                            onChange={(e) => {
+                              setProjectNameDraft(e.target.value.slice(0, MAX_PROJECT_NAME_LENGTH));
+                              if (saveStatus === "error") {
+                                setSaveStatus("idle");
+                                setSaveError(undefined);
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                if (!nameVisual.disabled && nameVisual.isDirty) {
+                                  void handleSaveProject();
+                                }
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                setProjectNameDraft(agentState.projectName ?? "");
+                                setSaveError(undefined);
+                                if (saveStatus === "error" || (agentState.projectId && saveStatus === "idle")) {
+                                  setSaveStatus(agentState.projectId ? "saved" : "idle");
+                                }
+                              }
+                            }}
+                            placeholder={agentState.projectName || "Project name..."}
+                            aria-label="Project name"
+                            className="rounded-full border border-white/15 bg-[#050C1E] px-3 py-1 text-xs text-white placeholder:text-[#6B7DA3] focus:border-[#00F5D4]/60 focus:outline-none w-44"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveProject()}
+                            disabled={nameVisual.disabled}
+                            className="cta-mint inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-medium disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            {saveStatus === "saving" ? (
+                              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                            ) : nameVisual.showCheck ? (
+                              <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                            ) : (
+                              <Save className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            {nameVisual.label}
+                          </button>
+                          {saveStatus === "error" && (
+                            <div role="alert" className="inline-flex flex-wrap items-center gap-2 text-[11px] text-[#FDA4AF]">
+                              <span className="font-semibold text-[#FB7185]">
+                                {saveError || "Could not save. Try again."}
+                              </span>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
               )}
@@ -1453,6 +1619,16 @@ export default function App() {
               onLoadDemoProject={handleLoadDemoProject}
               onRefresh={refreshProjects}
               onOpenProject={handleOpenSavedProject}
+              onRenamedActive={(id, newName) => {
+                setAgentState((prev) => {
+                  if (!prev || prev.projectId !== id) return prev;
+                  const next = { ...prev, projectName: newName };
+                  lastSavedSigRef.current = computeProjectStateSignature(next);
+                  return next;
+                });
+                setProjectNameDraft(newName);
+                setSaveStatus("saved");
+              }}
               onDeletedActive={() => {
                 setAgentState((prev) =>
                   prev ? { ...prev, projectId: undefined, projectName: undefined } : prev,

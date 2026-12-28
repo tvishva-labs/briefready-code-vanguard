@@ -22,7 +22,17 @@ import {
   getOpenContradictionChecklistIds,
   verifyAiConflictSuggestions,
 } from "./conflicts.ts";
-import { validateBackupPayload } from "./projectsApi.ts";
+import { GUEST_ANALYSIS_LIMIT } from "../data/limits.ts";
+import {
+  computeClientTimeoutMs,
+  DEMO_MODE_FALLBACK_REASON,
+  formatFallbackReason,
+  GeminiServiceError,
+  isSimulatedFallbackReason,
+  salvageTruncatedJsonArray,
+  splitTextIntoSentenceChunks,
+} from "./gemini.ts";
+import { buildBackupPayload, getProjectNameSaveState, validateBackupPayload } from "./projectsApi.ts";
 import { runProjectTypeChecks } from "./projectType.ts";
 import { rankQuestions } from "./ranker.ts";
 import { calculateReadiness } from "./readiness.ts";
@@ -1119,6 +1129,253 @@ export function runSelfChecks(): SelfCheckResult[] {
       detail: passed
         ? `Detected [${Array.from(ids).join(", ")}] with 0 confirmed deliverables while pages conflict is open.`
         : `ids=[${Array.from(ids).join(", ")}], blocked=[${Array.from(blocked).join(", ")}], delivs=${delivs.length}`,
+    });
+  }
+
+  {
+    // 14a. Demo mode banner reason vs real API error formatting
+    const demoErr = new GeminiServiceError(DEMO_MODE_FALLBACK_REASON, "SIMULATED_FAILURE", false, 0);
+    const rateErr = new GeminiServiceError("Rate limit", "RATE_LIMIT", false, 429);
+    const timeoutErr = new GeminiServiceError("Time-out after 60 s", "TIMEOUT", true, 504);
+    const maxTokErr = new GeminiServiceError("Response was cut off (token limit)", "MAX_TOKENS", false, 502);
+    const badJsonErr = new GeminiServiceError("Invalid JSON", "BAD_JSON", false, 502);
+    const httpErr = new GeminiServiceError("Service unavailable", "HTTP_ERROR", true, 503);
+    const netErr = new GeminiServiceError("Failed to fetch", "NETWORK_ERROR", true, 0);
+
+    const demoReason = formatFallbackReason(demoErr);
+    const rateReason = formatFallbackReason(rateErr);
+    const timeoutReason = formatFallbackReason(timeoutErr);
+    const maxTokReason = formatFallbackReason(maxTokErr);
+    const badJsonReason = formatFallbackReason(badJsonErr);
+    const httpReason = formatFallbackReason(httpErr);
+    const netReason = formatFallbackReason(netErr);
+
+    const passed =
+      demoReason === "Demo mode: Simulate API failure is ON" &&
+      isSimulatedFallbackReason(demoReason) &&
+      rateReason === "429 rate limit" &&
+      !isSimulatedFallbackReason(rateReason) &&
+      timeoutReason === "504: Time-out after 60 s" &&
+      !isSimulatedFallbackReason(timeoutReason) &&
+      maxTokReason === "502: Response was cut off (token limit)" &&
+      !isSimulatedFallbackReason(maxTokReason) &&
+      badJsonReason === "502: Invalid JSON" &&
+      !isSimulatedFallbackReason(badJsonReason) &&
+      httpReason === "503: Service unavailable" &&
+      !isSimulatedFallbackReason(httpReason) &&
+      netReason === "Network error" &&
+      !isSimulatedFallbackReason(netReason);
+
+    results.push({
+      id: "demo-mode-reason-format",
+      name: "Demo mode reason is separated from real API status codes and reasons",
+      category: "Honesty",
+      passed,
+      detail: passed
+        ? `Demo="${demoReason}"; 429="${rateReason}"; timeout="${timeoutReason}"; maxTokens="${maxTokReason}".`
+        : `Unexpected format: demo=${demoReason}, 429=${rateReason}, 504=${timeoutReason}, maxTok=${maxTokReason}, badJson=${badJsonReason}, 503=${httpReason}, net=${netReason}`,
+    });
+  }
+
+  {
+    // 14b. Backup payload and fallback state never persist simulateFailure
+    const fb = runFallbackAnalysis("Need a bakery website with pickup", DEMO_MODE_FALLBACK_REASON);
+    const now = new Date().toISOString();
+    const backup = buildBackupPayload([
+      {
+        summary: {
+          id: "demo-check-1",
+          name: "Bakery Check",
+          category: "website",
+          readiness: fb.readiness.score,
+          schemaVersion: 1,
+          createdAt: now,
+          updatedAt: now,
+        },
+        state: fb,
+        history: [],
+      },
+    ]);
+    const serialized = JSON.stringify(backup);
+    const passed = !serialized.includes("simulateFailure");
+    results.push({
+      id: "demo-mode-not-persisted",
+      name: "Saved fallback state and backup exports never store simulateFailure",
+      category: "Persistence",
+      passed,
+      detail: passed
+        ? "Verified simulateFailure is absent from saved fallback state and backup JSON."
+        : "simulateFailure leaked into backup payload JSON.",
+    });
+  }
+
+  {
+    // 14c. Truncated JSON response is salvaged into complete point objects
+    const truncatedRaw =
+      '{"projectType":"Website","points":[{"id":"p1","kind":"requirement","text":"Show cake menu","quote":"show our cake menu","checklistId":"pages"},{"id":"p2","kind":"requirement","text":"Store pickup orders","quote":"store pickup orders","checklistId":"order_fulfilment_payment"},{"id":"p3","kind":"unclear","text":"Modern design","quote":"modern de';
+    const salvaged = salvageTruncatedJsonArray(truncatedRaw, "points");
+    const passed =
+      salvaged.projectType === "Website" &&
+      salvaged.droppedIncomplete &&
+      salvaged.items.length === 2 &&
+      (salvaged.items[0] as { id?: string }).id === "p1" &&
+      (salvaged.items[1] as { id?: string }).id === "p2";
+    results.push({
+      id: "truncated-json-salvage",
+      name: "Truncated JSON response salvages complete points and drops cut-off object",
+      category: "Honesty",
+      passed,
+      detail: passed
+        ? `Salvaged ${salvaged.items.length} complete points and dropped incomplete trailing object.`
+        : `Salvage failed: count=${salvaged.items.length}, dropped=${salvaged.droppedIncomplete}`,
+    });
+  }
+
+  {
+    // 14d. Long request sentence-boundary chunking preserves full-text highlight offsets & scales timeout
+    const sentences = [
+      "I run a family bakery in Chennai and want customers to browse our cakes online.",
+      "We bake birthday cakes, eggless pastries, and custom wedding cakes every morning.",
+      "Customers should see clear photos and ingredient notes on the menu page.",
+      "We also need an About Us page introducing our bakers and kitchen hygiene standards.",
+      "Visitors should find our store address, opening hours, and WhatsApp contact button easily.",
+      "Please keep store pickup available from 10 AM to 8 PM across all weekdays.",
+      "Online payment is not required right now because buyers pay at the counter.",
+      "We already have high quality photos for most cakes and pastries.",
+      "Our text descriptions will be written by my sister before launch.",
+      "We need a simple mobile-friendly layout that loads fast on slow phones.",
+      "Our domain name is already booked with GoDaddy for two years.",
+      "Budget for the initial website build is around 18,000 rupees maximum.",
+      "Target launch date is June 15, 2027 before the summer festival season.",
+      "Please include a gallery of our previous custom birthday cake designs.",
+      "Customers should be able to view prices for half kg and one kg cake options.",
+      "We do not need customer accounts or passwords for this first version.",
+      "Staff should be able to update holiday closure notices on the homepage easily.",
+      "Make sure the contact page includes an embedded address note and phone number.",
+      "We want clear links in the top menu for Home, Menu, Gallery, About, and Contact.",
+      "Please confirm hosting renewal costs before starting development.",
+      "Customers should also see allergen warnings for nuts, dairy, and gluten on every cake.",
+      "Include our Instagram link in the footer so visitors can follow daily bakes.",
+      "We prefer warm pastel colors with readable fonts for older shoppers.",
+    ];
+    const longText = sentences.join(" ");
+    const chunks = splitTextIntoSentenceChunks(longText, 700, 900);
+    const quoteFromLateChunk = "Target launch date is June 15, 2027";
+    const validated = validateEvidence(
+      [
+        {
+          id: "lp1",
+          kind: "requirement",
+          text: "Target launch June 15, 2027",
+          quote: quoteFromLateChunk,
+          checklistId: "deadline",
+          vagueTerms: [],
+          sourceLabel: "Request",
+          sourceId: "request",
+          quoteVerified: false,
+          quoteSpan: null,
+          needsHumanReview: false,
+          reviewStatus: "pending",
+        },
+      ],
+      longText,
+      "request",
+    );
+    const span = validated.points[0]?.quoteSpan;
+    const mapped = span ? longText.slice(span.start, span.end) : "";
+    const shortTimeout = computeClientTimeoutMs(200);
+    const longTimeout = computeClientTimeoutMs(3000);
+    const passed =
+      longText.length > 1500 &&
+      chunks.length >= 2 &&
+      chunks.every((c) => c.endsWith(".")) &&
+      mapped === quoteFromLateChunk &&
+      shortTimeout === 25000 &&
+      longTimeout === 60000;
+    results.push({
+      id: "long-request-chunk-offsets",
+      name: "Long requests split at sentence boundaries and map highlights to original text",
+      category: "Substring",
+      passed,
+      detail: passed
+        ? `Split ${longText.length} chars into ${chunks.length} sentence-safe chunks; offset mapped verbatim; timeout ${shortTimeout / 1000}s-${longTimeout / 1000}s.`
+        : `Failed: len=${longText.length}, chunks=${chunks.length}, mapped="${mapped}", timeouts=${shortTimeout}/${longTimeout}`,
+    });
+  }
+
+  {
+    // 14e. Project name Save/Saving.../Saved transitions
+    const saved = getProjectNameSaveState({
+      draft: "Bakery Site",
+      storedName: "Bakery Site",
+      saveStatus: "saved",
+      hasProjectId: true,
+    });
+    const dirty = getProjectNameSaveState({
+      draft: "Bakery Site v2",
+      storedName: "Bakery Site",
+      saveStatus: "saved",
+      hasProjectId: true,
+    });
+    const trimEqual = getProjectNameSaveState({
+      draft: "  Bakery Site  ",
+      storedName: "Bakery Site",
+      saveStatus: "saved",
+      hasProjectId: true,
+    });
+    const saving = getProjectNameSaveState({
+      draft: "Bakery Site v2",
+      storedName: "Bakery Site",
+      saveStatus: "saving",
+      hasProjectId: true,
+    });
+    const empty = getProjectNameSaveState({
+      draft: "   ",
+      storedName: "Bakery Site",
+      saveStatus: "saved",
+      hasProjectId: true,
+    });
+    const failed = getProjectNameSaveState({
+      draft: "Bakery Site v2",
+      storedName: "Bakery Site",
+      saveStatus: "error",
+      hasProjectId: true,
+    });
+    const passed =
+      saved.label === "Saved" &&
+      saved.showCheck &&
+      saved.disabled &&
+      trimEqual.label === "Saved" &&
+      dirty.label === "Save" &&
+      !dirty.disabled &&
+      saving.label === "Saving..." &&
+      saving.disabled &&
+      empty.label === "Save" &&
+      empty.disabled &&
+      failed.label === "Save" &&
+      !failed.disabled;
+    results.push({
+      id: "project-name-save-state",
+      name: "Project name button switches accurately between Save, Saving..., and Saved",
+      category: "Persistence",
+      passed,
+      detail: passed
+        ? "Verified Saved/check when matching, Save when dirty, disabled when empty, Saving... in flight, retryable on error."
+        : "Unexpected project name save state transition.",
+    });
+  }
+
+  {
+    // 14f. Shared guest free analysis limit is 20
+    const passed = GUEST_ANALYSIS_LIMIT === 20;
+    results.push({
+      id: "guest-limit-is-20",
+      name: "Shared free guest analysis limit is set to 20",
+      category: "Persistence",
+      passed,
+      detail: passed
+        ? "GUEST_ANALYSIS_LIMIT equals 20 across client and server."
+        : `Expected 20, got ${GUEST_ANALYSIS_LIMIT}.`,
     });
   }
 

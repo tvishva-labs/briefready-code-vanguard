@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import {
   AlertTriangle,
+  CheckCircle2,
   Download,
   FolderOpen,
   Loader2,
@@ -18,6 +19,8 @@ import {
   deleteSavedProject,
   fetchProjectHistory,
   fetchSavedProject,
+  getProjectNameSaveState,
+  MAX_PROJECT_NAME_LENGTH,
   type StorageInfo,
   updateSavedProject,
   validateBackupPayload,
@@ -36,6 +39,7 @@ interface MyProjectsPanelProps {
   onRefresh: () => Promise<void>;
   onOpenProject: (id: string) => Promise<void>;
   onDeletedActive: () => void;
+  onRenamedActive?: (id: string, name: string) => void;
 }
 
 function formatDate(iso: string): string {
@@ -61,10 +65,12 @@ export function MyProjectsPanel({
   onRefresh,
   onOpenProject,
   onDeletedActive,
+  onRenamedActive,
 }: MyProjectsPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -207,19 +213,24 @@ export function MyProjectsPanel({
     }
   };
 
-  const handleRenameSubmit = async (id: string) => {
-    const clean = renameDraft.trim();
-    if (!clean || renameInFlightRef.current) return;
+  const handleRenameSubmit = async (id: string, storedName: string) => {
+    const clean = renameDraft.trim().slice(0, MAX_PROJECT_NAME_LENGTH);
+    if (!clean || clean === storedName.trim() || renameInFlightRef.current) return;
     renameInFlightRef.current = true;
     setRenamingBusyId(id);
+    setRenameError(null);
     setLocalError(null);
     try {
       await updateSavedProject(id, { name: clean });
+      if (activeProjectId === id) {
+        onRenamedActive?.(id, clean);
+      }
       setRenamingId(null);
       setRenameDraft("");
+      setRenameError(null);
       await onRefresh();
-    } catch (err) {
-      setLocalError(`Not saved — ${err instanceof Error ? err.message : "Rename failed."}`);
+    } catch {
+      setRenameError("Could not save. Try again.");
     } finally {
       renameInFlightRef.current = false;
       setRenamingBusyId(null);
@@ -415,33 +426,74 @@ export function MyProjectsPanel({
             return (
               <li key={p.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1 min-w-0">
-                  {isRenaming ? (
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={renameDraft}
-                        onChange={(e) => setRenameDraft(e.target.value)}
-                        className="rounded-full border border-[#00F5D4]/45 bg-[#050C1E] px-3 py-1 text-xs text-white focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={renamingBusyId === p.id}
-                        onClick={() => void handleRenameSubmit(p.id)}
-                        className="cta-mint inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs disabled:opacity-50 cursor-pointer"
-                      >
-                        {renamingBusyId === p.id && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
-                        {renamingBusyId === p.id ? "Saving…" : "Save"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={renamingBusyId === p.id}
-                        onClick={() => setRenamingId(null)}
-                        className="text-xs text-[#94A8CE] hover:text-white disabled:opacity-50 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
+                  {isRenaming ? (() => {
+                    const renameVisual = getProjectNameSaveState({
+                      draft: renameDraft,
+                      storedName: p.name,
+                      saveStatus: renamingBusyId === p.id ? "saving" : renameError ? "error" : "saved",
+                      hasProjectId: true,
+                    });
+                    return (
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            maxLength={MAX_PROJECT_NAME_LENGTH}
+                            value={renameDraft}
+                            onChange={(e) => {
+                              setRenameDraft(e.target.value.slice(0, MAX_PROJECT_NAME_LENGTH));
+                              if (renameError) setRenameError(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                if (!renameVisual.disabled && renameVisual.isDirty) {
+                                  void handleRenameSubmit(p.id, p.name);
+                                }
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                setRenameDraft(p.name);
+                                setRenameError(null);
+                                setRenamingId(null);
+                              }
+                            }}
+                            aria-label="Rename project"
+                            className="rounded-full border border-[#00F5D4]/45 bg-[#050C1E] px-3 py-1 text-xs text-white focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={renameVisual.disabled}
+                            onClick={() => void handleRenameSubmit(p.id, p.name)}
+                            className="cta-mint inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            {renamingBusyId === p.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                            ) : renameVisual.showCheck ? (
+                              <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                            ) : null}
+                            {renameVisual.label}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={renamingBusyId === p.id}
+                            onClick={() => {
+                              setRenameDraft(p.name);
+                              setRenameError(null);
+                              setRenamingId(null);
+                            }}
+                            className="text-xs text-[#94A8CE] hover:text-white disabled:opacity-50 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        {renameError && (
+                          <p role="alert" className="text-[11px] text-[#FDA4AF]">
+                            {renameError}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })() : (
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-semibold text-white truncate">
                         {p.name}
@@ -477,6 +529,7 @@ export function MyProjectsPanel({
                     onClick={() => {
                       setRenamingId(p.id);
                       setRenameDraft(p.name);
+                      setRenameError(null);
                     }}
                     className="cta-ghost inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs disabled:opacity-50 cursor-pointer"
                   >

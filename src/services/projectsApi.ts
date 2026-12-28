@@ -331,6 +331,46 @@ export function validateBackupPayload(
   return { ok: true, payload: obj as unknown as BackupFilePayload };
 }
 
+export const MAX_PROJECT_NAME_LENGTH = 60;
+
+export interface ProjectNameSaveVisual {
+  label: "Save Project" | "Save" | "Saving..." | "Saved";
+  disabled: boolean;
+  showCheck: boolean;
+  isDirty: boolean;
+  isEmpty: boolean;
+}
+
+/**
+ * Pure state helper for project name Save/Saving.../Saved buttons in both the
+ * category bar and the My Projects Rename action.
+ */
+export function getProjectNameSaveState(params: {
+  draft: string;
+  storedName?: string;
+  saveStatus: "idle" | "saving" | "saved" | "error";
+  hasProjectId: boolean;
+}): ProjectNameSaveVisual {
+  const trimmedDraft = params.draft.trim();
+  const trimmedStored = (params.storedName ?? "").trim();
+  const isEmpty = trimmedDraft.length === 0;
+  const isDirty = params.hasProjectId ? trimmedDraft !== trimmedStored : true;
+
+  if (params.saveStatus === "saving") {
+    return { label: "Saving...", disabled: true, showCheck: false, isDirty, isEmpty };
+  }
+  if (!params.hasProjectId) {
+    return { label: "Save Project", disabled: false, showCheck: false, isDirty: true, isEmpty };
+  }
+  if (!isDirty && params.saveStatus === "saved") {
+    return { label: "Saved", disabled: true, showCheck: true, isDirty: false, isEmpty };
+  }
+  if (!isDirty && params.saveStatus === "idle") {
+    return { label: "Saved", disabled: true, showCheck: true, isDirty: false, isEmpty };
+  }
+  return { label: "Save", disabled: isEmpty, showCheck: false, isDirty, isEmpty };
+}
+
 /**
  * Produces a lightweight deterministic fingerprint of state changes so auto-save
  * skips writes and avoids duplicate history entries when nothing actually changed.

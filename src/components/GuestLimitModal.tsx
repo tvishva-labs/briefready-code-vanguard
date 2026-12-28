@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AlertCircle, Eye, EyeOff, Loader2, Lock, Mail, Sparkles, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext.tsx";
+import { GUEST_ANALYSIS_LIMIT } from "../data/limits.ts";
 
 export type GuestLimitModalReason = "limit" | "test_lab_live";
 
@@ -66,7 +67,7 @@ export function GuestLimitModal({ open, reason = "limit", onClose }: GuestLimitM
   const headline =
     reason === "test_lab_live"
       ? "Sign in to run Test Lab live."
-      : "You've used your 5 free analyses. Sign in to continue.";
+      : `You've used your ${GUEST_ANALYSIS_LIMIT} free analyses. Sign in to continue.`;
 
   const subtitle =
     reason === "test_lab_live"
