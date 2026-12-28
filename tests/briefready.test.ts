@@ -8,6 +8,7 @@ import { after, before, describe, it } from "node:test";
 import { getChecklistForCategory, getChecklistLabel } from "../src/data/checklist.ts";
 import { SAMPLE_REQUESTS } from "../src/data/samples.ts";
 import {
+  AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
   detectDeterministicIssues,
   verifyAiConflictSuggestions,
 } from "../src/services/conflicts.ts";
@@ -37,6 +38,7 @@ import {
   retryFailedChunks,
   runAnalysis,
   runAnalysisFromSavedExtraction,
+  updateFromReply,
 } from "../src/services/orchestrator.ts";
 import {
   buildBackupPayload,
@@ -2805,6 +2807,299 @@ describe("18. Contradictions, stale issues, history, category detection, fallbac
     const testLabSrc = fs.readFileSync(path.resolve("src/components/TestLabTab.tsx"), "utf8");
     assert.ok(testLabSrc.includes("getChecklistLabel("));
     assert.equal(testLabSrc.includes("${exp.checklistId}:"), false);
+  });
+});
+
+describe("19. AI conflict check prompt, failure notice, and client reply re-check", () => {
+  it("documents semantic pairwise comparison and exclusions in CONFLICT_SYSTEM_INSTRUCTION", () => {
+    const serverSrc = fs.readFileSync(path.resolve("server.ts"), "utf8");
+    const startIdx = serverSrc.indexOf("const CONFLICT_SYSTEM_INSTRUCTION =");
+    assert.ok(startIdx > -1, "CONFLICT_SYSTEM_INSTRUCTION not found");
+    const promptBlock = serverSrc.slice(startIdx, serverSrc.indexOf("`;", startIdx));
+
+    assert.match(promptBlock, /Compare the meaning of every pair of statements/i);
+    assert.match(promptBlock, /paraphrases/i);
+    assert.match(promptBlock, /platforms/i);
+    assert.match(promptBlock, /delivery of digital goods/i);
+    assert.match(promptBlock, /payment timing/i);
+    assert.match(promptBlock, /data collection/i);
+    assert.match(promptBlock, /refunds/i);
+    assert.match(promptBlock, /phased plans/i);
+    assert.match(promptBlock, /different items.*user/i);
+    assert.match(promptBlock, /EXACT VERBATIM/i);
+  });
+
+  it("shows exact notice when AI conflict check fails during analysis (guest limit, timeout, or error) and renders it even with zero issues", async () => {
+    const conflictsUi = fs.readFileSync(path.resolve("src/components/ConflictsPanel.tsx"), "utf8");
+    assert.ok(conflictsUi.includes("if (issues.length === 0 && !conflictCheckNotice) return null;"));
+    assert.ok(conflictsUi.includes("{conflictCheckNotice}"));
+    const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+    assert.ok(appSrc.includes("conflictCheckNotice={agentState.conflictCheckNotice}"));
+
+    const requestText = "Need a small bakery website with a menu and contact page. Budget is 30000.";
+    const originalFetch = globalThis.fetch;
+    setApiAuthProvider({ mode: "user", getIdToken: async () => "unit-test-bearer-token" });
+
+    const failureCases: Array<{ label: string; respond: () => Promise<Response> }> = [
+      {
+        label: "guest limit 429",
+        respond: async () =>
+          new Response(
+            JSON.stringify({ error: "Guest limit reached", code: "RATE_LIMIT", retryable: false }),
+            { status: 429, headers: { "Content-Type": "application/json" } },
+          ),
+      },
+      {
+        label: "timeout 504",
+        respond: async () =>
+          new Response(
+            JSON.stringify({ error: "Time-out", code: "TIMEOUT", retryable: false }),
+            { status: 504, headers: { "Content-Type": "application/json" } },
+          ),
+      },
+      {
+        label: "generic 503 error",
+        respond: async () =>
+          new Response(
+            JSON.stringify({ error: "Service unavailable", code: "UPSTREAM_ERROR", retryable: false }),
+            { status: 503, headers: { "Content-Type": "application/json" } },
+          ),
+      },
+    ];
+
+    try {
+      for (const fc of failureCases) {
+        globalThis.fetch = async (input) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes("/api/gemini/extract")) {
+            return new Response(
+              JSON.stringify({
+                projectType: "Website",
+                points: [
+                  {
+                    id: "p1",
+                    kind: "requirement",
+                    text: "Menu and contact page",
+                    quote: "menu and contact page",
+                    checklistId: "pages",
+                  },
+                ],
+                subFields: [],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("/api/gemini/detect-conflicts")) {
+            return fc.respond();
+          }
+          throw new Error(`Unexpected fetch URL in test: ${url}`);
+        };
+
+        const result = await runAnalysis(requestText, {
+          category: "website",
+          skipCache: true,
+        });
+        assert.equal(result.fallbackMode, false, `[${fc.label}] should remain live`);
+        assert.equal(
+          result.conflictCheckNotice,
+          AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
+          `[${fc.label}] missing AI conflict check notice`,
+        );
+        assert.ok(
+          result.steps.some((s) => s.tool === "detectConflicts" && s.summary === AI_CONFLICT_CHECK_SKIPPED_MESSAGE),
+          `[${fc.label}] missing warn step for skipped AI conflict check`,
+        );
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // Fallback mode also surfaces the exact notice
+    const fb = runFallbackAnalysis(requestText, "Live AI is unavailable.", [], 0, "website");
+    assert.equal(fb.conflictCheckNotice, AI_CONFLICT_CHECK_SKIPPED_MESSAGE);
+  });
+
+  it("runs AI conflict check after a client reply passing all replies, enforces exact quotes on both sides, avoids duplicates, and never reopens resolved issues", async () => {
+    const requestText = "Need an online store selling e-books only. No refunds allowed.";
+    const replyText = "Actually we want to mail printed packages and offer a 7 day return window.";
+    const originalFetch = globalThis.fetch;
+    setApiAuthProvider({ mode: "user", getIdToken: async () => "unit-test-bearer-token" });
+    let capturedConflictBodies: Array<{ text: string; replies: Array<{ label: string; text: string }>; category: string }> = [];
+    let conflictCallCount = 0;
+
+    try {
+      globalThis.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/api/gemini/extract-reply")) {
+          return new Response(
+            JSON.stringify({
+              decisions: [
+                {
+                  checklistId: "shipping_delivery",
+                  subField: "shipping_delivery",
+                  value: "Mail printed packages",
+                  state: "confirmed",
+                  quote: "mail printed packages",
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.includes("/api/gemini/detect-conflicts")) {
+          conflictCallCount += 1;
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            text: string;
+            replies: Array<{ label: string; text: string }>;
+            category: string;
+          };
+          capturedConflictBodies.push(body);
+          return new Response(
+            JSON.stringify({
+              suggestions: [
+                // Valid cross-source semantic paraphrase (exact quotes on both sides)
+                {
+                  type: "contradiction",
+                  decisionA: "product_catalogue",
+                  decisionB: "shipping_delivery",
+                  quoteA: "selling e-books only",
+                  quoteB: "mail printed packages",
+                  explanation: "Selling only e-books conflicts with mailing printed packages.",
+                  whyItMatters: "Determines fulfilment workflow.",
+                  clarificationQuestion: "Are you selling digital e-books only or also physical books?",
+                },
+                // Valid duplicate of an existing RESOLVED issue — must NOT reopen
+                {
+                  type: "contradiction",
+                  decisionA: "returns_refunds",
+                  decisionB: "returns_refunds",
+                  quoteA: "No refunds allowed",
+                  quoteB: "offer a 7 day return window",
+                  explanation: "Already resolved refund conflict.",
+                  clarificationQuestion: "Which refund rule applies?",
+                },
+                // Invalid suggestion with hallucinated quote — must be rejected
+                {
+                  type: "contradiction",
+                  decisionA: "payment_methods",
+                  decisionB: "payment_methods",
+                  quoteA: "selling e-books only",
+                  quoteB: "pay using bitcoin only",
+                  explanation: "Invented quote test.",
+                  clarificationQuestion: "Which payment method?",
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        throw new Error(`Unexpected fetch URL in test: ${url}`);
+      };
+
+      const base = runFallbackAnalysis(requestText, "demo", [], 0, "ecommerce");
+      const resolvedRefundIssue: ProjectIssue = {
+        id: "ai-ecommerce-returns_refunds-returns_refunds-1",
+        type: "contradiction",
+        severity: "warning",
+        origin: "ai_suggested",
+        involvedDecisionIds: ["returns_refunds", "returns_refunds"],
+        evidenceQuotes: [
+          {
+            quote: "No refunds allowed",
+            sourceType: "request",
+            sourceId: "request",
+            sourceLabel: "Request",
+            decisionId: "returns_refunds",
+          },
+          {
+            quote: "offer a 7 day return window",
+            sourceType: "reply",
+            sourceId: "reply-1",
+            sourceLabel: "Client reply 1",
+            decisionId: "returns_refunds",
+          },
+        ],
+        plainLanguageExplanation: "Refund policy conflict.",
+        whyItMatters: "Affects store policy.",
+        clarificationQuestion: "Which rule applies?",
+        status: "resolved",
+        resolution: { choice: "keep_a", resolvedValue: "No refunds allowed", decidedBy: "human", resolvedAt: Date.now() },
+        timestamp: Date.now(),
+      };
+      const startState: AgentState = {
+        ...base,
+        fallbackMode: false,
+        issues: [resolvedRefundIssue],
+        conflictCheckNotice: AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
+      };
+
+      const { nextState, error } = await updateFromReply(startState, replyText);
+      assert.equal(error, undefined);
+      assert.equal(conflictCallCount, 1, "Expected detect-conflicts call after client reply");
+      assert.equal(capturedConflictBodies[0].replies.length, 1);
+      assert.equal(capturedConflictBodies[0].replies[0].text, replyText);
+      assert.equal(nextState.conflictCheckNotice, undefined, "Notice clears when AI conflict check succeeds");
+
+      // Valid cross-source pair was added
+      const addedParaphrase = (nextState.issues ?? []).find(
+        (i) =>
+          i.origin === "ai_suggested" &&
+          i.status === "open" &&
+          i.evidenceQuotes.some((q) => q.quote === "selling e-books only") &&
+          i.evidenceQuotes.some((q) => q.quote === "mail printed packages"),
+      );
+      assert.ok(addedParaphrase, "Expected verified cross-source paraphrase conflict to be added");
+
+      // Hallucinated quote pair was rejected
+      const hallucinated = (nextState.issues ?? []).find((i) =>
+        i.evidenceQuotes.some((q) => q.quote.includes("bitcoin")),
+      );
+      assert.equal(hallucinated, undefined);
+
+      // Resolved refund issue stayed resolved and was NOT duplicated
+      const refundIssues = (nextState.issues ?? []).filter(
+        (i) =>
+          i.evidenceQuotes.some((q) => q.quote === "No refunds allowed") &&
+          i.evidenceQuotes.some((q) => q.quote === "offer a 7 day return window"),
+      );
+      assert.equal(refundIssues.length, 1, "Resolved issue must not be duplicated");
+      assert.equal(refundIssues[0].status, "resolved", "Resolved issue must not be reopened");
+
+      // Re-running a second reply that triggers the same existing open paraphrase must NOT duplicate it
+      const { nextState: afterSecondReply } = await updateFromReply(
+        nextState,
+        "Please confirm both e-books and printed packages.",
+      );
+      const paraphraseMatches = (afterSecondReply.issues ?? []).filter(
+        (i) =>
+          i.evidenceQuotes.some((q) => q.quote === "selling e-books only") &&
+          i.evidenceQuotes.some((q) => q.quote === "mail printed packages"),
+      );
+      assert.equal(paraphraseMatches.length, 1, "Existing open AI issue must not be duplicated on subsequent reply");
+
+      // If detect-conflicts fails on a reply, keep reply updates and show exact notice
+      globalThis.fetch = async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/api/gemini/extract-reply")) {
+          return new Response(JSON.stringify({ decisions: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({ error: "Guest limit reached", code: "RATE_LIMIT", retryable: false }),
+          { status: 429, headers: { "Content-Type": "application/json" } },
+        );
+      };
+      const { nextState: afterFailedCheck, error: replyErr } = await updateFromReply(
+        afterSecondReply,
+        "Any update on timeline?",
+      );
+      assert.equal(replyErr, undefined, "Reply itself should still succeed when conflict check fails");
+      assert.equal(afterFailedCheck.conflictCheckNotice, AI_CONFLICT_CHECK_SKIPPED_MESSAGE);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
 

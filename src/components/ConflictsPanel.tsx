@@ -13,6 +13,7 @@ import type { IssueResolution, ProjectCategory, ProjectIssue } from "../types.ts
 interface ConflictsPanelProps {
   issues: ProjectIssue[];
   category?: ProjectCategory;
+  conflictCheckNotice?: string;
   onResolveIssue: (
     issueId: string,
     action: IssueResolution["choice"],
@@ -35,12 +36,17 @@ const RELATION_LABEL: Record<string, string> = {
   conflicts_with: "Conflicts with",
 };
 
-export function ConflictsPanel({ issues, category = "website", onResolveIssue }: ConflictsPanelProps) {
+export function ConflictsPanel({
+  issues,
+  category = "website",
+  conflictCheckNotice,
+  onResolveIssue,
+}: ConflictsPanelProps) {
   const [customDrafts, setCustomDrafts] = useState<Record<string, string>>({});
   const [editingCustomId, setEditingCustomId] = useState<string | null>(null);
   const [showResolved, setShowResolved] = useState(false);
 
-  if (issues.length === 0) return null;
+  if (issues.length === 0 && !conflictCheckNotice) return null;
 
   const openIssues = issues.filter((i) => i.status === "open");
   const resolvedIssues = issues.filter((i) => i.status === "resolved");
@@ -77,7 +83,17 @@ export function ConflictsPanel({ issues, category = "website", onResolveIssue }:
         )}
       </div>
 
-      {displayed.length === 0 ? (
+      {conflictCheckNotice && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-xl border border-[#FBBF24]/40 bg-[#181408]/60 px-4 py-2.5 text-xs text-[#FDE68A]"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#FBBF24]" aria-hidden="true" />
+          <span>{conflictCheckNotice}</span>
+        </div>
+      )}
+
+      {issues.length === 0 ? null : displayed.length === 0 ? (
         <div className="flex items-center gap-2 rounded-xl border border-[#4ADE80]/30 bg-[#4ADE80]/10 px-4 py-3 text-xs text-[#BBF7D0]">
           <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
           All detected conflicts and dependencies have been reviewed.

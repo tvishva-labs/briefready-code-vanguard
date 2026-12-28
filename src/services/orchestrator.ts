@@ -8,6 +8,7 @@ import {
 } from "./brief.ts";
 import { runFallbackAnalysis } from "./fallback.ts";
 import {
+  AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
   collectPageNames,
   createChangedDecisionIssue,
   detectDeterministicIssues,
@@ -1399,6 +1400,7 @@ async function buildAnalysisFromExtraction(
   const sources: QuoteSource[] = [{ sourceId: "request", sourceLabel: "Request", text }];
   let issues = detectDeterministicIssues(category, sources, finalPoints, subFields, []);
   let aiRejected = 0;
+  let conflictCheckNotice: string | undefined;
 
   if (options.savedConflicts && options.savedConflicts.length > 0) {
     const verifiedAi = verifyAiConflictSuggestions(options.savedConflicts, sources, category, issues);
@@ -1412,17 +1414,24 @@ async function buildAnalysisFromExtraction(
       aiRejected = verifiedAi.rejectedCount;
     } catch (err) {
       // Deterministic rules remain authoritative when Gemini conflict detection is unavailable.
-      const is429 = err instanceof GeminiServiceError && (err.status === 429 || err.code === "RATE_LIMIT");
-      if (is429) {
-        pushStep({
-          tool: "detectConflicts",
-          summary: "AI conflict suggestions paused (429 limit reached) — deterministic checks still applied",
-          detail: err.message,
-          elapsedMs: Math.max(1, Math.round(performance.now() - t6)),
-          status: "warn",
-        });
-      }
+      conflictCheckNotice = AI_CONFLICT_CHECK_SKIPPED_MESSAGE;
+      const errDetail = err instanceof Error ? err.message : AI_CONFLICT_CHECK_SKIPPED_MESSAGE;
+      pushStep({
+        tool: "detectConflicts",
+        summary: AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
+        detail: errDetail,
+        elapsedMs: Math.max(1, Math.round(performance.now() - t6)),
+        status: "warn",
+      });
     }
+  } else if (dataSource === "live") {
+    conflictCheckNotice = AI_CONFLICT_CHECK_SKIPPED_MESSAGE;
+    pushStep({
+      tool: "detectConflicts",
+      summary: AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
+      elapsedMs: Math.max(1, Math.round(performance.now() - t6)),
+      status: "warn",
+    });
   }
 
   const openContradictions = issues.filter((i) => i.status === "open" && i.type === "contradiction").length;
@@ -1522,6 +1531,7 @@ async function buildAnalysisFromExtraction(
     latestChanges: [],
     totalElapsedMs: Math.max(1, Math.round(performance.now() - totalStart)),
     issues,
+    conflictCheckNotice,
     historyEvents: initialHistory,
     ...(options.partialResult
       ? {
@@ -2487,5 +2497,144 @@ export async function updateFromReply(
   }
 
   const elapsed = Math.max(1, Math.round(performance.now() - tStart));
-  return { nextState: applyReplyExtraction(state, replyText, rawReply, elapsed) };
+  let nextState = applyReplyExtraction(state, replyText, rawReply, elapsed);
+  const category = nextState.category ?? "website";
+  const tConflict = performance.now();
+
+  if (options.simulateFailure) {
+    nextState = {
+      ...nextState,
+      conflictCheckNotice: AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
+      steps: [
+        ...nextState.steps,
+        {
+          id: nextState.steps.length + 1,
+          tool: "detectConflicts",
+          summary: AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
+          elapsedMs: 1,
+          status: "warn",
+        },
+      ],
+    };
+    return { nextState };
+  }
+
+  try {
+    const replyPayload = nextState.replies.map((r) => ({ label: r.label, text: r.text }));
+    const aiRes = await detectConflictsWithGemini(
+      nextState.originalText,
+      replyPayload,
+      false,
+      category,
+    );
+    const allSources = buildQuoteSources({
+      originalText: nextState.originalText,
+      replies: nextState.replies,
+    });
+    const existingIssues = nextState.issues ?? [];
+    const verifiedAi = verifyAiConflictSuggestions(
+      aiRes.suggestions,
+      allSources,
+      category,
+      existingIssues,
+    );
+    const mergedIssues =
+      verifiedAi.accepted.length > 0 ? [...existingIssues, ...verifiedAi.accepted] : existingIssues;
+
+    if (verifiedAi.accepted.length > 0) {
+      const blockedIds = getOpenContradictionChecklistIds(mergedIssues);
+      const nextDecisions = buildDecisionsFromState(
+        nextState.points,
+        nextState.subFields,
+        nextState.checklistApprovals ?? {},
+        nextState.dismissedChecklistIds ?? [],
+        category,
+        blockedIds,
+      );
+      const nextQuestions = rankQuestions(nextDecisions, category, mergedIssues);
+      const nextReadiness = calculateReadiness(nextDecisions, category, mergedIssues);
+      const generated = generateBrief(
+        nextState.projectType,
+        nextState.points,
+        nextState.subFields,
+        nextState.checklistApprovals ?? {},
+        category,
+        blockedIds,
+      );
+      const nextDeliverables = generateDeliverables(
+        nextState.points,
+        nextState.deliverables,
+        blockedIds,
+      );
+      const newHistory: ProjectHistoryEvent[] = verifiedAi.accepted.map((issue) => ({
+        eventType: "conflict_detected",
+        decisionId: issue.involvedDecisionIds[0] ?? null,
+        oldValue: issue.evidenceQuotes[0]?.quote ?? null,
+        newValue: issue.evidenceQuotes[1]?.quote ?? issue.plainLanguageExplanation,
+        sourceQuote: issue.evidenceQuotes[0]?.quote ?? null,
+        sourceLabel: "AI-suggested – Review required",
+        createdAt: new Date().toISOString(),
+      }));
+
+      nextState = {
+        ...nextState,
+        issues: mergedIssues,
+        conflictCheckNotice: undefined,
+        decisions: nextDecisions,
+        questions: nextQuestions,
+        readiness: nextReadiness,
+        briefFields: generated.fields,
+        briefText: nextState.briefEdited ? nextState.briefText : generated.text,
+        deliverables: nextDeliverables,
+        historyEvents: [...(nextState.historyEvents ?? []), ...newHistory],
+        steps: [
+          ...nextState.steps,
+          {
+            id: nextState.steps.length + 1,
+            tool: "detectConflicts",
+            summary: `AI conflict check after ${sourceLabel}: ${verifiedAi.accepted.length} new issue(s)${verifiedAi.rejectedCount > 0 ? `, ${verifiedAi.rejectedCount} unverified pair(s) rejected` : ""}`,
+            elapsedMs: Math.max(1, Math.round(performance.now() - tConflict)),
+            status: "warn",
+          },
+        ],
+      };
+    } else {
+      nextState = {
+        ...nextState,
+        conflictCheckNotice: undefined,
+        steps:
+          verifiedAi.rejectedCount > 0
+            ? [
+                ...nextState.steps,
+                {
+                  id: nextState.steps.length + 1,
+                  tool: "detectConflicts",
+                  summary: `AI conflict check after ${sourceLabel}: no new verified issues (${verifiedAi.rejectedCount} unverified pair(s) rejected)`,
+                  elapsedMs: Math.max(1, Math.round(performance.now() - tConflict)),
+                  status: "ok",
+                },
+              ]
+            : nextState.steps,
+      };
+    }
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : AI_CONFLICT_CHECK_SKIPPED_MESSAGE;
+    nextState = {
+      ...nextState,
+      conflictCheckNotice: AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
+      steps: [
+        ...nextState.steps,
+        {
+          id: nextState.steps.length + 1,
+          tool: "detectConflicts",
+          summary: AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
+          detail,
+          elapsedMs: Math.max(1, Math.round(performance.now() - tConflict)),
+          status: "warn",
+        },
+      ],
+    };
+  }
+
+  return { nextState };
 }

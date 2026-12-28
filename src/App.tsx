@@ -1797,6 +1797,7 @@ export default function App() {
                       <ConflictsPanel
                         issues={agentState.issues ?? []}
                         category={agentState.category ?? "website"}
+                        conflictCheckNotice={agentState.conflictCheckNotice}
                         onResolveIssue={handleResolveIssue}
                       />
                     </div>

@@ -1610,6 +1610,9 @@ export function detectDeterministicIssues(
   return detected;
 }
 
+export const AI_CONFLICT_CHECK_SKIPPED_MESSAGE =
+  "AI conflict check did not run. Only basic checks were applied.";
+
 /**
  * Strictly validates AI-suggested conflict pairs against original source text and replies.
  * BOTH quotes must match verbatim (contiguous substring, no fuzzy matching) and reference
@@ -1623,6 +1626,7 @@ export function verifyAiConflictSuggestions(
 ): { accepted: ProjectIssue[]; rejectedCount: number } {
   const validIds = getDecisionIdSet(category);
   const existingIds = new Set(existingIssues.map((i) => i.id));
+  const seenIssues: ProjectIssue[] = [...existingIssues];
   const accepted: ProjectIssue[] = [];
   let rejectedCount = 0;
 
@@ -1660,57 +1664,70 @@ export function verifyAiConflictSuggestions(
       continue;
     }
 
-    // Deduplicate against deterministic issues covering the same decision pair & overlapping quotes
-    const normA = matchA.matchedQuote.toLowerCase();
-    const normB = matchB.matchedQuote.toLowerCase();
-    const alreadyCovered = existingIssues.some((ex) => {
-      const exQuotes = ex.evidenceQuotes.map((q) => q.quote.toLowerCase());
-      return (
-        exQuotes.some((q) => q.includes(normA) || normA.includes(q)) &&
-        exQuotes.some((q) => q.includes(normB) || normB.includes(q))
+    // Deduplicate against all existing (open or resolved) issues and earlier items in this batch
+    const normA = matchA.matchedQuote.toLowerCase().replace(/\s+/g, " ").trim();
+    const normB = matchB.matchedQuote.toLowerCase().replace(/\s+/g, " ").trim();
+    const alreadyCovered = seenIssues.some((ex) => {
+      const exQuotes = ex.evidenceQuotes.map((q) =>
+        q.quote.toLowerCase().replace(/\s+/g, " ").trim(),
+      );
+      if (exQuotes.length < 2) {
+        return (
+          exQuotes.some((q) => q.includes(normA) || normA.includes(q)) &&
+          exQuotes.some((q) => q.includes(normB) || normB.includes(q))
+        );
+      }
+      return exQuotes.some(
+        (q, i) =>
+          (q.includes(normA) || normA.includes(q)) &&
+          exQuotes.some((q2, j) => i !== j && (q2.includes(normB) || normB.includes(q2))),
       );
     });
     if (alreadyCovered) {
       continue;
     }
 
-    const issueId = `ai-${category}-${s.decisionA}-${s.decisionB}-${idx + 1}`;
-    if (existingIds.has(issueId)) continue;
+    let seq = idx + 1;
+    let issueId = `ai-${category}-${s.decisionA}-${s.decisionB}-${seq}`;
+    while (existingIds.has(issueId)) {
+      seq += 1;
+      issueId = `ai-${category}-${s.decisionA}-${s.decisionB}-${seq}`;
+    }
 
-    accepted.push(
-      makeIssue({
-        id: issueId,
-        type: s.type === "contradiction" ? "contradiction" : "tension",
-        severity: s.type === "contradiction" ? "warning" : "info",
-        origin: "ai_suggested",
-        relationType: "conflicts_with",
-        involvedDecisionIds: [s.decisionA, s.decisionB],
-        evidenceQuotes: [
-          {
-            quote: matchA.matchedQuote,
-            sourceType: matchA.sourceId.startsWith("reply-") ? "reply" : "request",
-            sourceId: matchA.sourceId,
-            sourceLabel: matchA.sourceLabel,
-            decisionId: s.decisionA,
-          },
-          {
-            quote: matchB.matchedQuote,
-            sourceType: matchB.sourceId.startsWith("reply-") ? "reply" : "request",
-            sourceId: matchB.sourceId,
-            sourceLabel: matchB.sourceLabel,
-            decisionId: s.decisionB,
-          },
-        ],
-        plainLanguageExplanation: String(s.explanation || "Potential conflict between two stated requirements.").trim(),
-        whyItMatters: String(s.whyItMatters || "AI flagged these statements for human review before confirming scope.").trim(),
-        clarificationQuestion: String(s.clarificationQuestion || "Which of these two requirements should take priority?").trim(),
-        labelA: matchA.matchedQuote,
-        labelB: matchB.matchedQuote,
-        valueA: matchA.matchedQuote,
-        valueB: matchB.matchedQuote,
-        targetChecklistId: s.decisionA,
-      }),
-    );
+    const created = makeIssue({
+      id: issueId,
+      type: s.type === "contradiction" ? "contradiction" : "tension",
+      severity: s.type === "contradiction" ? "warning" : "info",
+      origin: "ai_suggested",
+      relationType: "conflicts_with",
+      involvedDecisionIds: [s.decisionA, s.decisionB],
+      evidenceQuotes: [
+        {
+          quote: matchA.matchedQuote,
+          sourceType: matchA.sourceId.startsWith("reply-") ? "reply" : "request",
+          sourceId: matchA.sourceId,
+          sourceLabel: matchA.sourceLabel,
+          decisionId: s.decisionA,
+        },
+        {
+          quote: matchB.matchedQuote,
+          sourceType: matchB.sourceId.startsWith("reply-") ? "reply" : "request",
+          sourceId: matchB.sourceId,
+          sourceLabel: matchB.sourceLabel,
+          decisionId: s.decisionB,
+        },
+      ],
+      plainLanguageExplanation: String(s.explanation || "Potential conflict between two stated requirements.").trim(),
+      whyItMatters: String(s.whyItMatters || "AI flagged these statements for human review before confirming scope.").trim(),
+      clarificationQuestion: String(s.clarificationQuestion || "Which of these two requirements should take priority?").trim(),
+      labelA: matchA.matchedQuote,
+      labelB: matchB.matchedQuote,
+      valueA: matchA.matchedQuote,
+      valueB: matchB.matchedQuote,
+      targetChecklistId: s.decisionA,
+    });
+    accepted.push(created);
+    seenIssues.push(created);
     existingIds.add(issueId);
   }
 

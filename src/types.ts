@@ -387,6 +387,7 @@ export interface AgentState {
   checklistApprovals?: Partial<Record<ChecklistId, ChecklistApprovalRecord>>;
   dismissedChecklistIds?: ChecklistId[];
   issues?: ProjectIssue[];
+  conflictCheckNotice?: string;
   historyEvents?: ProjectHistoryEvent[];
   projectId?: string;
   projectName?: string;

@@ -1,6 +1,7 @@
 import { CATEGORY_LABELS, getChecklistForCategory } from "../data/checklist.ts";
 import { buildAssumptionGuard, createInitialSubFields, generateBrief } from "./brief.ts";
 import {
+  AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
   detectDeterministicIssues,
   getOpenContradictionChecklistIds,
   parseDeadlineDateFromSentence,
@@ -434,6 +435,7 @@ export function runFallbackAnalysis(
     decisions,
     subFields,
     issues,
+    conflictCheckNotice: AI_CONFLICT_CHECK_SKIPPED_MESSAGE,
     questions,
     readiness,
     assumptions,
