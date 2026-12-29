@@ -3476,6 +3476,59 @@ describe("23. ClientReplyPanel applied reply cards & collapsible next-reply comp
   });
 });
 
+describe("24. Deadline contradiction separate verbatim quotes on 3. Contradictory sample", () => {
+  it("quotes only 'Launch next week' and 'no rush' separately in evidence, explanation, labelA, and valueA", () => {
+    const sample = SAMPLE_REQUESTS.find((s) => s.id === "contradictory");
+    assert.ok(sample, "Expected contradictory sample to exist");
+
+    const issues = detectDeterministicIssues(
+      "website",
+      [{ sourceId: "request", sourceLabel: "Request", text: sample.text }],
+      [],
+      {},
+      [],
+    );
+    const deadlineIssue = issues.find((i) => i.id === "det-cross-deadline-vs-norush");
+    assert.ok(deadlineIssue, "Expected det-cross-deadline-vs-norush contradiction");
+    assert.equal(deadlineIssue.type, "contradiction");
+    assert.equal(deadlineIssue.severity, "blocking");
+
+    assert.equal(deadlineIssue.evidenceQuotes.length, 2);
+    assert.equal(deadlineIssue.evidenceQuotes[0].quote, "Launch next week");
+    assert.equal(deadlineIssue.evidenceQuotes[1].quote, "no rush");
+    assert.ok(sample.text.includes(deadlineIssue.evidenceQuotes[0].quote));
+    assert.ok(sample.text.includes(deadlineIssue.evidenceQuotes[1].quote));
+
+    assert.equal(
+      deadlineIssue.plainLanguageExplanation,
+      'The timeline mentions both urgency ("Launch next week") and no urgency ("no rush").',
+    );
+    assert.equal(deadlineIssue.labelA, "Launch next week");
+    assert.equal(deadlineIssue.valueA, "Launch next week");
+    assert.equal(deadlineIssue.labelB, "Flexible timeline (no rush)");
+    assert.ok(!deadlineIssue.plainLanguageExplanation.includes("Launch next week, no rush."));
+    assert.ok(!deadlineIssue.labelA.includes("no rush"));
+    assert.ok(!deadlineIssue.valueA.includes("no rush"));
+    assert.ok(!deadlineIssue.labelB.includes("Launch next week"));
+
+    // Separate sentences continue to return distinct full-sentence quotes
+    const twoSentences = "No rush on this project. It must be live by Friday.";
+    const twoSentenceIssues = detectDeterministicIssues(
+      "website",
+      [{ sourceId: "request", sourceLabel: "Request", text: twoSentences }],
+      [],
+      {},
+      [],
+    );
+    const sepIssue = twoSentenceIssues.find((i) => i.id === "det-cross-deadline-vs-norush");
+    assert.ok(sepIssue);
+    assert.equal(sepIssue.evidenceQuotes[0].quote, "It must be live by Friday.");
+    assert.equal(sepIssue.evidenceQuotes[1].quote, "No rush on this project.");
+    assert.equal(sepIssue.labelA, "It must be live by Friday.");
+    assert.equal(sepIssue.valueA, "It must be live by Friday.");
+  });
+});
+
 
 
 

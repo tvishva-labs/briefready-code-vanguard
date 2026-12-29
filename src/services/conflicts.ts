@@ -1698,8 +1698,10 @@ export function detectDeterministicIssues(
   if (hasUrgentDeadline && hasNoRush && validIds.has("deadline")) {
     const urgentQ =
       findUnnegatedSentenceQuote(sources, URGENT_DEADLINE_REGEX, NO_RUSH_REGEX, "deadline") ??
-      findSentenceQuote(sources, URGENT_DEADLINE_REGEX, "deadline");
-    const noRushQ = findSentenceQuote(sources, NO_RUSH_REGEX, "deadline");
+      findSnippetQuote(sources, URGENT_DEADLINE_REGEX, "deadline");
+    const noRushQ =
+      findUnnegatedSentenceQuote(sources, NO_RUSH_REGEX, URGENT_DEADLINE_REGEX, "deadline") ??
+      findSnippetQuote(sources, NO_RUSH_REGEX, "deadline");
     if (urgentQ && noRushQ) {
       detected.push(
         mergeIssueStatus(
