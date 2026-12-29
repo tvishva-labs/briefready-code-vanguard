@@ -3,7 +3,7 @@
 > **"Don't guess the client's needs. Clarify them."**  
 > Evidence-based, multi-domain client-intake agent with conflict detection, optional sign-in, and persistent SQLite project memory.
 
-**Live app:** [YOUR HOSTED LINK]
+**Live app:** https://briefready-51.ai.studio
 
 BriefReady turns messy client requests (WhatsApp messages, emails, DMs, or follow-up replies) into code-verified requirements, category-specific checklists, detected conflicts and dependencies, an editable confirmed-only Markdown brief, a deliverables checklist, ranked clarifying questions, and a chronological decision history.
 
