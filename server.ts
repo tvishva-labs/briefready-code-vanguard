@@ -426,7 +426,7 @@ function parseCategory(raw: unknown): ProjectCategory | null {
   return null;
 }
 
-const API_KEY = process.env.GEMINI_API_KEY;
+const API_KEY = process.env.GEMINI_API_KEY?.trim();
 
 const ai = new GoogleGenAI({
   apiKey: API_KEY,
