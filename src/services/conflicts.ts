@@ -262,16 +262,16 @@ const MEMBER_LOGIN_REGEX =
   /\b(?:members?[\s-]only(?:\s+access|\s+area|\s+pages?)?|require\s+(?:users?\s+|members?\s+|customers?\s+)?(?:to\s+)?(?:log\s?in|sign\s?in)|mandatory\s+login|(?:each|every|all)\s+(?:user|customer|member|visitor|client|buyer)s?\s+(?:should|must|will|needs?\s+to|can|has\s+to)\s+(?:have\s+|create\s+|register\s+)?(?:their\s+|an?\s+)?(?:own\s+)?(?:account|login|profile|password)(?:\s+and\s+(?:password|login))?|(?<!no\s)(?<!without\s)(?:users?|members?|customers?|buyers?)\s+(?:(?:must|should|needs?\s+to|have\s+to|has\s+to|will|can|ko)\s+)?(?:sign\s?in|log\s?in|sign\s?up|create\s+(?:an?\s+)?accounts?|have\s+(?:an?\s+)?accounts?)|own\s+account\s+and\s+password|(?:user|customer|member)\s+accounts?\s+(?:with|and)\s+(?:passwords?|logins?|sign[\s-]?in)|create\s+(?:an?\s+)?accounts?|user\s+profiles?|sign\s?up\s+and\s+(?:log|sign)\s?in|accounts?\s+with\s+passwords?|track\s+their\s+progress\s+across\s+devices|cross[\s-]device\s+sync|(?:ovvoru|ella|ellam)\s+(?:user|customer|member|client)s?[\s-]?kum?\s+(?:account|login|sign[\s-]?in)\s+(?:venum|vendum|irukanum|thevai)|(?:users?|customers?|members?)[\s-]?ku\s+(?:account|login|sign[\s-]?in)\s+(?:venum|vendum|irukanum)|(?:account|login|sign[\s-]?in)\s+(?:venum|vendum|irukanum|pannanum|create\s+pannanum))\b|ஒவ்வொரு\s+பயனருக்கும்\s+கணக்கு\s+வேண்டும்|லாக்கின்\s*வேண்டும்|உள்நுழைவு\s*வேண்டும்/i;
 
 const NO_ONLINE_ORDERING_REGEX =
-  /\b(?:no\s+(?:online\s+(?:food\s+)?ordering|online\s+orders?|food\s+ordering\s+online|ordering\s+(?:online|on\s+the\s+(?:site|website|app)))|online\s+(?:food\s+)?(?:ordering|orders?)\s+(?:is|are)\s+not\s+(?:needed|required|wanted|allowed|available|enabled)|(?:don'?t|do\s+not)\s+(?:want|need|allow|accept|offer|enable|take)\s+(?:any\s+)?(?:online\s+(?:food\s+)?ordering|online\s+orders?|orders?\s+(?:online|on\s+the\s+(?:site|website|app)))|not\s+(?:taking|accepting)\s+(?:food\s+)?orders?\s+(?:online|from\s+the\s+(?:site|website|app))|no\s+orders?\s+from\s+the\s+(?:site|website|app)|orders?\s+(?:by|via|on)\s+(?:phone|call|whatsapp)\s+only|only\s+(?:take\s+)?orders?\s+(?:by|via|on)\s+(?:phone|call|whatsapp))\b/i;
+  /\b(?:no\s+(?:online\s+(?:food\s+)?(?:ordering|orders?|buying|purchasing)|(?:food\s+)?(?:ordering|orders?)\s+(?:online|on\s+the\s+(?:site|website|app))|(?:orders?|ordering)\s+from\s+the\s+(?:site|website|app))|online\s+(?:food\s+)?(?:ordering|orders?)\s+(?:is|are)\s+not\s+(?:needed|required|wanted|allowed|available|enabled|accepted)|(?:we\s+|customers?\s+)?(?:don'?t|do\s+not|cannot|can'?t)\s+(?:want|need|allow|accept|offer|enable|support|take)\s+(?:any\s+)?(?:online\s+(?:food\s+)?(?:ordering|orders?|buying|purchasing)|(?:food\s+)?orders?\s+(?:online|on\s+(?:the\s+|our\s+)?(?:site|website|app)))|(?:we\s+)?(?:don'?t|do\s+not)\s+take\s+(?:any\s+)?orders?\s+(?:online|on\s+(?:the\s+|our\s+)?(?:site|website|app))|(?:don'?t|do\s+not)\s+(?:allow|let)\s+(?:visitors?|customers?|users?|buyers?|people)\s+(?:to\s+)?(?:order|buy|purchase)\b[^.!?\n]{0,35}\s+(?:online|(?:from|on)\s+(?:the\s+|our\s+)?(?:site|website|app))|not\s+(?:taking|accepting)\s+(?:food\s+)?orders?\s+(?:online|from\s+the\s+(?:site|website|app))|orders?\s+(?:by|via|on)\s+(?:phone|call|whatsapp)\s+only|only\s+(?:take\s+)?orders?\s+(?:by|via|on)\s+(?:phone|call|whatsapp))\b/i;
 
 const YES_ONLINE_ORDERING_REGEX =
-  /\b(?:(?:customers?|users?|visitors?|guests?|people|buyers?)\s+(?:should|must|can|will|need\s+to|have\s+to)\s+(?:be\s+able\s+to\s+)?(?:place\s+orders?|order(?:\s+(?:food|meals?|items?|products?|cakes?|dishes?|groceries?))?)\s+(?:online|directly\s+)?(?:from|on|via|through)\s+(?:the\s+|our\s+)?(?:site|website|app|store|page)|(?:customers?|users?|visitors?|guests?|people|buyers?)\s+(?:should|must|can|will|need\s+to|have\s+to)\s+(?:be\s+able\s+to\s+)?(?:place\s+)?orders?\s+online|(?:allow|enable|accept|add|support|want|need)\s+(?:online\s+(?:food\s+)?ordering|food\s+orders?\s+online|online\s+orders?)|order\s+(?:food|meals?|items?|products?|cakes?)\s+(?:online|from\s+the\s+(?:site|website|app)))\b/i;
+  /\b(?:(?:customers?|users?|visitors?|guests?|people|buyers?|shoppers?)\s+(?:should|must|can|will|need\s+to|have\s+to)\s+(?:be\s+able\s+to\s+)?(?:place\s+orders?|buy|purchase|order)(?:\s+(?:[a-z]+\s+){0,3}(?:cakes?|food|meals?|items?|products?|goods?|dishes?|groceries?|pastries|sweets|flowers|clothes|tickets|[a-z]+))?\s+(?:online|(?:directly\s+)?(?:from|on|via|through)\s+(?:the\s+|our\s+|this\s+)?(?:site|website|web\s*site|app|store|page))|(?:buy|purchase|order)\s+(?:(?:our|the|your|fresh|custom|any)\s+)?(?:[a-z]+\s+){0,2}(?:cakes?|food|meals?|items?|products?|goods?|dishes?|groceries?|pastries|sweets)\s+(?:online|(?:from|on|via|through)\s+(?:the\s+|our\s+|this\s+)?(?:site|website|app|store))|(?:allow|enable|accept|add|support|want|need)\s+(?:online\s+(?:food\s+)?ordering|food\s+orders?\s+online|online\s+orders?|online\s+(?:buying|purchasing)|(?:customers?|visitors?|users?|people)\s+to\s+(?:buy|purchase|order)\b[^.!?\n]{0,35}\s+(?:online|(?:from|on|via|through)\s+(?:the\s+|our\s+|this\s+)?(?:site|website|app|store)))|(?:buy|purchase|order|place\s+orders?)\s+(?:online|(?:from|on|via|through)\s+(?:the\s+|our\s+|this\s+)?(?:site|website|web\s*site|app|store)))\b/i;
 
 const MINIMAL_STYLE_REGEX =
-  /\b(?:keep\s+(?:it|the\s+(?:site|website|app|design|ui|look|pages?))?\s*(?:very\s+|super\s+)?(?:minimal|minimalist|lightweight|ultra[\s-]?simple|bare[\s-]?bones|simple\s+and\s+fast)|minimal(?:ist)?\s+(?:design|look|style|website|site|app|ui|layout)|simple\s+and\s+(?:lightweight|fast)|fast[\s-]loading\s+(?:and\s+)?minimal|lightweight\s+(?:and\s+)?minimal|clean\s+and\s+minimal|low[\s-]bandwidth|no\s+heavy\s+(?:animations?|videos?|graphics?))\b/i;
+  /\b(?:keep\s+(?:it|the\s+(?:site|website|app|design|ui|look|pages?))?\s*(?:very\s+|super\s+)?(?:minimal|minimalist|lightweight|ultra[\s-]?simple|bare[\s-]?bones|simple\s+and\s+fast)|minimal(?:ist)?\s+(?:design|look|style|website|site|app|ui|layout)|simple\s+and\s+(?:lightweight|fast)|fast[\s-]loading\s+(?:and\s+)?minimal|lightweight\s+(?:and\s+)?minimal|clean\s+and\s+minimal|clean,?\s+simple\s+(?:site|website|app|design|page)?|clean\s+and\s+simple\s+(?:site|website|app|design|page)?|low[\s-]bandwidth|no\s+heavy\s+(?:animations?|videos?|graphics?))\b/i;
 
 const HEAVY_MEDIA_ANIM_REGEX =
-  /\b(?:(?:lots?\s+of|heavy|many|tons?\s+of|flashy|rich|complex|elaborate|3d|full[\s-]?screen)\s+(?:animations?|videos?|motion|effects?|parallax|visuals?|graphics?)|heavy\s+video(?:s)?(?:\s+on\s+every\s+page)?|auto[\s-]?play(?:ing)?\s+videos?|(?:background\s+)?videos?\s+on\s+every\s+page|animations?\s+(?:and\s+)?(?:heavy\s+)?videos?\s+(?:on\s+every\s+page|everywhere)|every\s+page\s+(?:should|must|needs?\s+to|to)\s+(?:have|include|feature)\s+(?:lots?\s+of\s+)?(?:animations?|videos?|heavy\s+media))\b/i;
+  /\b(?:(?:lots?\s+of|heavy|many|tons?\s+of|flashy|rich|complex|elaborate|3d|full[\s-]?screen|big|large)\s+(?:animations?|videos?|motion|effects?|parallax|visuals?|graphics?|video\s+backgrounds?)|heavy\s+video(?:s)?(?:\s+on\s+every\s+page)?|auto[\s-]?play(?:ing)?\s+videos?|(?:background\s+)?videos?\s+on\s+every\s+page|animations?\s+(?:and\s+)?(?:heavy\s+)?videos?\s+(?:on\s+every\s+page|everywhere)|(?:big|large|full[\s-]?screen)\s+video\s+backgrounds?(?:\s+and\s+animations?\s+everywhere)?|animations?\s+everywhere|every\s+page\s+(?:should|must|needs?\s+to|to)\s+(?:have|include|feature)\s+(?:lots?\s+of\s+)?(?:animations?|videos?|heavy\s+media))\b/i;
 
 const NO_COD_REGEX =
   /\b(?:no|without|don'?t\s+(?:need|want|offer|accept|allow|support)|do\s+not\s+(?:need|want|offer|accept|allow|support)|disable|remove)\s+(?:any\s+)?(?:cash[\s-]on[\s-]delivery|cod)\b|\b(?:cash[\s-]on[\s-]delivery|cod)\s+(?:is\s+|are\s+)?(?:not\s+(?:allowed|accepted|offered|available|supported|needed|required))|\b(?:cash[\s-]on[\s-]delivery|cod)\s+nahi(?:\s+(?:chahiye|lena|rakhna|hona))?\b/i;
@@ -746,7 +746,12 @@ export function detectDeterministicIssues(
       );
     }
 
-    const onlinePayQ = findSnippetQuote(sources, /\b(?:online\s+payments?|pay\s+online|upi|credit\s+cards?|debit\s+cards?|razorpay|stripe)\b/i, "order_fulfilment_payment");
+    const onlinePayQ = findUnnegatedSentenceQuote(
+      sources,
+      /\b(?:online\s+payments?|pay\s+online|upi|credit\s+cards?|debit\s+cards?|razorpay|stripe)\b/i,
+      webNoPayRegex,
+      "order_fulfilment_payment",
+    );
     if (onlinePayQ && subFields.online_payment?.state !== "not_required" && !/razorpay|stripe|paypal|cashfree|paytm/i.test(combined)) {
       detected.push(
         mergeIssueStatus(
@@ -1544,9 +1549,40 @@ export function detectDeterministicIssues(
         : category === "mobile_app"
           ? "core_features"
           : "order_fulfilment";
+    const orderNegationRegex = new RegExp(
+      `${NO_ONLINE_ORDERING_REGEX.source}|\\b(?:must\\s+not|cannot|can'?t|not\\s+be\\s+able\\s+to|should\\s+not|shouldn'?t|won'?t)\\s+(?:[a-z]+\\s+){0,2}(?:buy|purchase|order|place\\s+orders?)\\b`,
+      "i",
+    );
     const noOrderingQ = findSentenceQuote(sources, NO_ONLINE_ORDERING_REGEX, orderDecisionId);
     const yesOrderingQ =
-      findUnnegatedSentenceQuote(sources, YES_ONLINE_ORDERING_REGEX, NO_ONLINE_ORDERING_REGEX, orderDecisionId);
+      findUnnegatedSentenceQuote(sources, YES_ONLINE_ORDERING_REGEX, orderNegationRegex, orderDecisionId) ??
+      (() => {
+        for (const src of sources) {
+          if (!src.text) continue;
+          const clauses = src.text
+            .split(/(?<=[.!?।])\s+|\n+|,\s*(?:but|yet|however)\s+|;\s*/i)
+            .map((c) => c.trim())
+            .filter(Boolean);
+          for (const clause of clauses) {
+            if (!YES_ONLINE_ORDERING_REGEX.test(clause)) continue;
+            if (orderNegationRegex.test(clause)) continue;
+            const verified = verifyQuoteAcrossSources(clause, [src]);
+            if (!verified) continue;
+            const replyNumber = src.sourceId.startsWith("reply-")
+              ? Number(src.sourceId.replace("reply-", "")) || undefined
+              : undefined;
+            return {
+              quote: verified.matchedQuote,
+              sourceType: src.sourceId.startsWith("reply-") ? "reply" : "request",
+              sourceId: src.sourceId,
+              sourceLabel: src.sourceLabel,
+              decisionId: orderDecisionId,
+              replyNumber,
+            } as IssueEvidenceQuote;
+          }
+        }
+        return null;
+      })();
     if (noOrderingQ && yesOrderingQ) {
       detected.push(
         mergeIssueStatus(

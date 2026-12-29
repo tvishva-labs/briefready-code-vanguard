@@ -378,6 +378,11 @@ export default function App() {
     selectedSample?.savedExtraction && requestText.trim() === selectedSample.text.trim(),
   );
 
+  const canShowJudgeDemo =
+    requestText.trim() === "" ||
+    (selectedSample?.id === "contradictory" &&
+      requestText.trim() === selectedSample.text.trim());
+
   const isAnalyseBlocked =
     isAnalysing ||
     cooldownRemaining > 0 ||
@@ -1203,7 +1208,7 @@ export default function App() {
 
         <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
           {activeTab === "analyse" && (
-            <div className="space-y-8">
+            <div className="space-y-8 min-w-0">
               {/* Hero section with prominent 3D robot & floating dashboard */}
               {!agentState && !isAnalysing && (
                 <HeroShowcase
@@ -1355,19 +1360,21 @@ export default function App() {
                           </span>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => void handleSeeFullDemo()}
-                          disabled={loadingJudgeDemo || isAnalysing}
-                          className="cta-ghost inline-flex items-center justify-center gap-2 rounded-full px-4 py-2.5 text-xs sm:text-sm font-medium disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {loadingJudgeDemo ? (
-                            <Loader2 className="h-4 w-4 animate-spin text-[#00F5D4]" aria-hidden="true" />
-                          ) : (
-                            <Sparkles className="h-4 w-4 text-[#00F5D4]" aria-hidden="true" />
-                          )}
-                          See full demo (no AI call)
-                        </button>
+                        {canShowJudgeDemo && (
+                          <button
+                            type="button"
+                            onClick={() => void handleSeeFullDemo()}
+                            disabled={loadingJudgeDemo || isAnalysing}
+                            className="cta-ghost inline-flex items-center justify-center gap-2 rounded-full px-4 py-2.5 text-xs sm:text-sm font-medium disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {loadingJudgeDemo ? (
+                              <Loader2 className="h-4 w-4 animate-spin text-[#00F5D4]" aria-hidden="true" />
+                            ) : (
+                              <Sparkles className="h-4 w-4 text-[#00F5D4]" aria-hidden="true" />
+                            )}
+                            See full demo (no AI call)
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -2007,7 +2014,7 @@ export default function App() {
                 <>
                   <nav
                     aria-label="Jump to section"
-                    className="hidden sm:flex sticky top-16 z-20 flex-wrap items-center gap-2 rounded-2xl border border-white/12 bg-[#060E24]/90 backdrop-blur-md px-3.5 py-2 shadow-lg"
+                    className="flex flex-nowrap max-w-full min-w-0 overflow-x-auto sm:overflow-visible sm:flex-wrap sm:sticky sm:top-16 sm:z-20 items-center gap-2 rounded-xl sm:rounded-2xl border border-white/12 bg-[#060E24]/90 backdrop-blur-md px-3.5 py-2 shadow-lg whitespace-nowrap scrollbar-none"
                   >
                     {[
                       {
@@ -2022,12 +2029,20 @@ export default function App() {
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() =>
-                          document
-                            .getElementById(item.id)
-                            ?.scrollIntoView({ behavior: "smooth", block: "start" })
-                        }
-                        className="cta-ghost rounded-full px-3 py-1 text-xs font-medium cursor-pointer"
+                        onClick={() => {
+                          if (item.id === "section-conflicts") setMobileResultTab("conflicts");
+                          else if (item.id === "section-points") setMobileResultTab("requirements");
+                          else if (item.id === "section-questions") setMobileResultTab("questions");
+                          else if (item.id === "section-brief") setMobileResultTab("brief");
+                          window.requestAnimationFrame(() => {
+                            window.requestAnimationFrame(() => {
+                              document
+                                .getElementById(item.id)
+                                ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                            });
+                          });
+                        }}
+                        className="cta-ghost rounded-full px-3 py-1 text-xs font-medium cursor-pointer shrink-0"
                       >
                         {item.label}
                         {typeof item.count === "number" && item.count > 0 ? ` (${item.count})` : ""}
@@ -2035,8 +2050,8 @@ export default function App() {
                     ))}
                   </nav>
 
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                  <div className={`lg:col-span-5 ${mobileResultTab === "requirements" ? "block" : "hidden sm:block"}`}>
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0">
+                  <div className={`lg:col-span-5 min-w-0 ${mobileResultTab === "requirements" ? "block" : "hidden sm:block"}`}>
                     <OriginalRequestPanel
                       originalText={agentState.originalText}
                       points={agentState.points}
@@ -2048,14 +2063,14 @@ export default function App() {
                     />
                   </div>
 
-                  <div className="lg:col-span-7 flex flex-col gap-6">
+                  <div className="lg:col-span-7 min-w-0 flex flex-col gap-6">
                     <div className={mobileResultTab === "requirements" ? "block" : "hidden sm:block"}>
                       <ReadinessCard state={agentState} />
                     </div>
 
                     <div
                       id="section-points"
-                      className={`scroll-mt-28 ${mobileResultTab === "requirements" ? "block" : "hidden sm:block"}`}
+                      className={`scroll-mt-44 sm:scroll-mt-28 ${mobileResultTab === "requirements" ? "block" : "hidden sm:block"}`}
                     >
                       <PointCardsSection
                         points={agentState.points}
@@ -2091,7 +2106,7 @@ export default function App() {
 
                     <div
                       id="section-brief"
-                      className={`scroll-mt-28 ${mobileResultTab === "brief" ? "block" : "hidden sm:block"}`}
+                      className={`scroll-mt-44 sm:scroll-mt-28 ${mobileResultTab === "brief" ? "block" : "hidden sm:block"}`}
                     >
                       <BriefAndDeliverables
                         briefText={agentState.briefText}
@@ -2108,7 +2123,7 @@ export default function App() {
 
                     <div
                       id="section-conflicts"
-                      className={`scroll-mt-28 ${mobileResultTab === "conflicts" ? "block" : "hidden sm:block"}`}
+                      className={`scroll-mt-44 sm:scroll-mt-28 ${mobileResultTab === "conflicts" ? "block" : "hidden sm:block"}`}
                     >
                       <ConflictsPanel
                         issues={agentState.issues ?? []}
@@ -2120,7 +2135,7 @@ export default function App() {
 
                     <div
                       id="section-questions"
-                      className={`scroll-mt-28 ${mobileResultTab === "questions" ? "block" : "hidden sm:block"}`}
+                      className={`scroll-mt-44 sm:scroll-mt-28 ${mobileResultTab === "questions" ? "block" : "hidden sm:block"}`}
                     >
                       <RankedQuestionsPanel
                         questions={agentState.questions}
@@ -2134,6 +2149,10 @@ export default function App() {
                     >
                       <ClientReplyPanel
                         replies={agentState.replies}
+                        points={agentState.points}
+                        selectedPointId={selectedPointId}
+                        pulseKey={pulseKey}
+                        onSelectPoint={handleSelectPoint}
                         latestChanges={agentState.latestChanges}
                         replyComparison={replyComparison}
                         issues={agentState.issues ?? []}

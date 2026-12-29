@@ -3,6 +3,8 @@
 > **"Don't guess the client's needs. Clarify them."**  
 > Evidence-based, multi-domain client-intake agent with conflict detection, optional sign-in, and persistent SQLite project memory.
 
+**Live app:** [YOUR HOSTED LINK]
+
 BriefReady turns messy client requests (WhatsApp messages, emails, DMs, or follow-up replies) into code-verified requirements, category-specific checklists, detected conflicts and dependencies, an editable confirmed-only Markdown brief, a deliverables checklist, ranked clarifying questions, and a chronological decision history.
 
 ---
@@ -27,7 +29,7 @@ BriefReady separates **AI extraction** from **deterministic decision-making**. G
 - **Persistent project memory & decision history**: Save, auto-save (after explicit first save), reopen, rename, delete, and audit projects in SQLite with deduplicated history events and JSON backup export/import.
 - **Optional sign-in & guest access**: Visitors can sign in with Google or Email/Password (Firebase Authentication only — no Firestore) or enter Guest Mode immediately with **20 free live analyses** (failed calls, retries, fallback mode, saved results, demo project, client replies, and self-checks do not count toward those 20). Separate per-route guest caps and per-IP rate limits protect Gemini quota on all AI endpoints.
 - **Safe fallback & reliability guards**: Server-side (`22s`) and client-side (`25s` Gemini / `15s` API) timeouts, strict JSON schema and allowed-ID validation, one safe retry after `5` seconds (`RETRY_DELAY_MS = 5000`) on transient failures, double-click submission guards, `"Not saved"` + **Retry** recovery UI, and labelled rule-based fallback mode that still runs deterministic conflict/dependency detection and supports client replies.
-- **Built-in Test Lab**: Includes 12 preset scenarios (7 with saved extractions requiring **0 AI calls**) and **146** deterministic unit self-checks.
+- **Built-in Test Lab**: Includes 12 preset scenarios (7 with saved extractions requiring **0 AI calls**) and **156** deterministic unit self-checks.
 
 ---
 
@@ -148,7 +150,7 @@ src/services/brief.ts            # Confirmed-only Markdown brief & deliverables 
 src/services/gemini.ts           # Typed Gemini client proxy with timeouts, retry & schema validation
 src/services/projectsApi.ts      # Auth-header client, timeouts, state signature & backup validator
 src/services/orchestrator.ts     # End-to-end analysis, issue resolution & client reply loop
-src/services/selfChecks.ts       # 146 deterministic regression checks
+src/services/selfChecks.ts       # 156 deterministic regression checks
 tests/briefready.test.ts         # Automated node:test suite (temp SQLite DB + HTTP API + stubbed fetch)
 tests/regression.test.ts         # Contradictions & HTTP server regression tests
 ```
@@ -202,7 +204,7 @@ npm start
 - **Automated test suite (`npm test`)**: Runs `tsx --test tests/briefready.test.ts tests/regression.test.ts` using an isolated temporary SQLite database (cleaned up after the run) and ephemeral HTTP server. Covers:
   - Quote verification & prompt-injection guards
   - Conflicts, dependencies, readiness blocking, conflict resolution & negative cases
-  - Category detection, domain isolation, manual category switching & all **146** built-in self-checks
+  - Category detection, domain isolation, manual category switching & all **156** built-in self-checks
   - Client-side Gemini schema validation, invalid JSON, empty response, timeout, `429` rate limit & fallback mode (via stubbed `fetch` inside tests only)
   - SQLite create, update, rename, history deduplication, server-restart reopen, cross-owner `404` isolation, strict Bearer `401`, guest→user migration preserving `guest_usage`, delete cascade & guest limit of **20**
   - Backup JSON export/import validation
@@ -210,8 +212,8 @@ npm start
   - Broader contradiction rules (one-page vs separate pages, no login vs user accounts, Android-only vs iPhone, no online payments vs UPI) plus rewordings and compatible negative cases
   - Separate SQLite-backed guest caps on secondary Gemini routes (without affecting `/extract`'s 20 free analyses) and per-IP sliding-window rate limits across all four `/api/gemini/*` routes including proxied `X-Forwarded-For` IP separation
   - WhatsApp share link builder (encoding, empty-questions disable, encoded URL length limit including Tamil/Hindi) and Before vs After reply comparison (improvements, honest drops, and pending changed decisions)
-  - Latest run: **68/68 tests passed** across **18 suites** (exit code `0`).
-- **In-app Test Lab**: Open the **Test Lab** tab, keep **Saved (0 AI calls)** selected to verify the 7 saved samples across Website, Mobile App, and E-commerce, and click **Run self-checks** to execute all **146** deterministic unit checks. Signed-in users can switch to **Run live** to test presets against Gemini.
+  - Latest run: **82/82 tests passed** across **23 suites** (exit code `0`).
+- **In-app Test Lab**: Open the **Test Lab** tab, keep **Saved (0 AI calls)** selected to verify the 7 saved samples across Website, Mobile App, and E-commerce, and click **Run self-checks** to execute all **156** deterministic unit checks. Signed-in users can switch to **Run live** to test presets against Gemini.
 - **Type-check & build**: `npm run lint` (`tsc --noEmit`) and `npm run build` (`vite build`) pass cleanly.
 
 ---

@@ -1,11 +1,26 @@
-import { useState } from "react";
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Clock, Loader2, MessageSquarePlus, Minus, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpRight,
+  Clock,
+  Loader2,
+  MessageSquare,
+  MessageSquarePlus,
+  Minus,
+  RefreshCw,
+} from "lucide-react";
 import { DEFAULT_CLIENT_REPLY_EXAMPLE } from "../data/samples.ts";
 import type { ReplyComparisonSummary } from "../services/replyComparison.ts";
-import type { ProjectIssue, ReplyRecord, WhatChangedRow } from "../types.ts";
+import type { Point, ProjectIssue, ReplyRecord, WhatChangedRow } from "../types.ts";
+import { buildQuoteSegments } from "../utils/quoteSegments.ts";
 
 interface ClientReplyPanelProps {
   replies: ReplyRecord[];
+  points?: Point[];
+  selectedPointId?: string | null;
+  pulseKey?: number;
+  onSelectPoint?: (pointId: string) => void;
   latestChanges: WhatChangedRow[];
   replyComparison?: ReplyComparisonSummary | null;
   issues?: ProjectIssue[];
@@ -21,6 +36,10 @@ function formatDelta(delta: number): string {
 
 export function ClientReplyPanel({
   replies,
+  points = [],
+  selectedPointId = null,
+  pulseKey = 0,
+  onSelectPoint,
   latestChanges,
   replyComparison,
   issues = [],
@@ -30,7 +49,14 @@ export function ClientReplyPanel({
 }: ClientReplyPanelProps) {
   const [replyText, setReplyText] = useState("");
   const [localSubmitting, setLocalSubmitting] = useState(false);
+  const [showComposer, setShowComposer] = useState(false);
   const maxChars = 3000;
+  const hasAppliedReplies = replies.length > 0;
+  const isComposerVisible = !hasAppliedReplies || showComposer;
+
+  useEffect(() => {
+    setShowComposer(false);
+  }, [replies.length]);
 
   const handleSubmit = async () => {
     const clean = replyText.trim();
@@ -40,6 +66,7 @@ export function ClientReplyPanel({
       const ok = await onSubmitReply(clean);
       if (ok) {
         setReplyText("");
+        setShowComposer(false);
       }
     } finally {
       setLocalSubmitting(false);
@@ -62,52 +89,139 @@ export function ClientReplyPanel({
             Paste the client&apos;s answer to update verified decisions, readiness score, brief, and remaining questions.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setReplyText(DEFAULT_CLIENT_REPLY_EXAMPLE)}
-          className="text-xs font-medium text-[#5EFCE0] hover:underline cursor-pointer"
-        >
-          Insert sample reply
-        </button>
-      </div>
-
-      <div>
-        <label htmlFor="client-reply-textarea" className="sr-only">
-          Paste the client&apos;s reply
-        </label>
-        <textarea
-          id="client-reply-textarea"
-          value={replyText}
-          onChange={(e) => setReplyText(e.target.value.slice(0, maxChars))}
-          placeholder="Paste the client's reply..."
-          rows={4}
-          className="w-full rounded-xl border border-white/15 bg-[#060C1C] p-3.5 text-sm font-light text-white placeholder:text-[#6B7DA3] focus:border-[#38F2CF]"
-        />
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] text-[#94A8CE] tabular-nums">
-            {replyText.length} / {maxChars} characters &middot; Reply {replies.length + 1}
-          </span>
+        {isComposerVisible && (
           <button
             type="button"
-            onClick={handleSubmit}
-            disabled={!replyText.trim() || isUpdating}
-            aria-label="Update brief and statuses from client reply"
-            className="cta-mint inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            onClick={() => setReplyText(DEFAULT_CLIENT_REPLY_EXAMPLE)}
+            className="text-xs font-medium text-[#5EFCE0] hover:underline cursor-pointer"
           >
-            {isUpdating ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                Updating...
-              </>
-            ) : (
-              <>
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                Update from reply
-              </>
-            )}
+            Insert sample reply
+          </button>
+        )}
+      </div>
+
+      {replies.length > 0 && (
+        <div className="space-y-3" aria-label="Applied client replies">
+          {replies.map((reply, rIdx) => {
+            const replyPoints = points.filter((p) => p.sourceId === reply.id);
+            const replySegments = buildQuoteSegments(reply.text, replyPoints, []);
+            const titleBase = reply.label || `Client reply ${rIdx + 1}`;
+            return (
+              <div
+                key={reply.id}
+                className="rounded-xl border border-white/12 bg-[#070E20]/85 p-4 animate-card-in"
+              >
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2 mb-3">
+                  <MessageSquare className="h-4 w-4 text-[#38F2CF]" aria-hidden="true" />
+                  <span>{titleBase} (applied)</span>
+                </h3>
+                <div className="rounded-xl bg-[#070E20] border border-white/10 p-3.5 text-sm leading-6 text-[#E2ECFF] whitespace-pre-wrap break-words font-light">
+                  {replySegments.map((seg, idx) => {
+                    if (!seg.point) return <span key={`${seg.start}-${idx}`}>{seg.text}</span>;
+                    const pt = seg.point;
+                    const isSelected = selectedPointId === pt.id;
+                    const isConfirmed = pt.kind !== "unclear";
+                    return onSelectPoint ? (
+                      <mark
+                        key={`${seg.start}-${idx}-${isSelected ? pulseKey : 0}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onSelectPoint(pt.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onSelectPoint(pt.id);
+                          }
+                        }}
+                        aria-label={`${isConfirmed ? "Confirmed" : "Unclear"} quote: ${seg.text}. Click to inspect item.`}
+                        className={`cursor-pointer rounded px-1 py-0.5 text-white ${
+                          isConfirmed ? "bg-[#22C55E]/30" : "bg-[#F59E0B]/30"
+                        } ${isSelected ? "ring-2 ring-[#38F2CF] animate-quote-pulse" : ""}`}
+                      >
+                        {seg.text}
+                      </mark>
+                    ) : (
+                      <mark
+                        key={`${seg.start}-${idx}`}
+                        className={`rounded px-1 py-0.5 text-white ${
+                          isConfirmed ? "bg-[#22C55E]/30" : "bg-[#F59E0B]/30"
+                        }`}
+                      >
+                        {seg.text}
+                      </mark>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {!isComposerVisible ? (
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowComposer(true)}
+            className="cta-ghost rounded-full px-4 py-2 text-xs font-medium text-[#5EFCE0] hover:border-[#00F5D4]/75 cursor-pointer"
+          >
+            + Add another reply
           </button>
         </div>
-      </div>
+      ) : (
+        <div>
+          <label htmlFor="client-reply-textarea" className="sr-only">
+            Paste the client&apos;s reply
+          </label>
+          <textarea
+            id="client-reply-textarea"
+            value={replyText}
+            onChange={(e) => setReplyText(e.target.value.slice(0, maxChars))}
+            placeholder="Paste the client's reply..."
+            rows={4}
+            className="w-full rounded-xl border border-white/15 bg-[#060C1C] p-3.5 text-sm font-light text-white placeholder:text-[#6B7DA3] focus:border-[#38F2CF]"
+          />
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-[#94A8CE] tabular-nums">
+              {replyText.length} / {maxChars} characters &middot; Reply {replies.length + 1}
+            </span>
+            <div className="flex items-center gap-2">
+              {hasAppliedReplies && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowComposer(false);
+                    setReplyText("");
+                  }}
+                  disabled={isUpdating}
+                  className="cta-ghost rounded-full px-3.5 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={!replyText.trim() || isUpdating}
+                aria-label="Update brief and statuses from client reply"
+                className="cta-mint inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+              >
+                {isUpdating ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    Updating...
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Update from reply
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {errorMessage && (
         <div

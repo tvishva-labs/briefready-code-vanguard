@@ -3352,6 +3352,131 @@ describe("21. One-click judge demo, next-step bar, visible conflicts/history, sa
   });
 });
 
+describe("22. Online orders buy/purchase contradiction, clean simple site vs big video backgrounds animations tension & phone jump bar", () => {
+  const src = (text: string) => [{ sourceId: "request", sourceLabel: "Request", text }];
+  const emptySubFields = () => ({});
+
+  it("flags blocking online order contradiction for 'We don't take orders online. Visitors must be able to buy cakes on the website.' and rewordings, while keeping compatible cases unflagged", () => {
+    for (const req of [
+      "We don't take orders online. Visitors must be able to buy cakes on the website.",
+      "We do not accept online orders. Customers should purchase pastries on our site.",
+      "No online orders. Buyers can order cakes on the website.",
+      "Don't take orders online. Buyers should be able to order cakes online.",
+    ]) {
+      for (const cat of ["website", "ecommerce", "mobile_app"] as const) {
+        const issues = detectDeterministicIssues(cat, src(req), [], emptySubFields(), []);
+        const found = issues.find((i) => i.id.includes("no-online-ordering-vs-ordering"));
+        assert.ok(found, `Expected online ordering contradiction (${cat}) for: ${req}`);
+        assert.equal(found.type, "contradiction");
+        assert.equal(found.severity, "blocking");
+      }
+    }
+
+    // Compatible cases must NOT be flagged as contradictions or tensions
+    const compatible = [
+      "No online payment. Customers can order online and pay at pickup.",
+      "We don't take orders online. Customers can buy in person at the bakery.",
+      "We don't take online orders, please call us to order.",
+      "No online ordering, just display our menu and phone number.",
+    ];
+    for (const req of compatible) {
+      for (const cat of ["website", "ecommerce", "mobile_app"] as const) {
+        const issues = detectDeterministicIssues(cat, src(req), [], emptySubFields(), []);
+        const conflictOrTension = issues.filter(
+          (i) => i.type === "contradiction" || i.type === "tension",
+        );
+        assert.equal(
+          conflictOrTension.length,
+          0,
+          `Compatible case (${cat}) must not flag any contradiction/tension: ${req}`,
+        );
+      }
+    }
+    const pickupIssues = detectDeterministicIssues(
+      "website",
+      src("No online payment. Customers can order online and pay at pickup."),
+      [],
+      emptySubFields(),
+      [],
+    );
+    assert.equal(pickupIssues.length, 0, "Pickup + no online payment must not raise false payment dependency");
+  });
+
+  it("flags non-blocking tension for 'I want a clean, simple site. Add big video backgrounds and animations everywhere.' while keeping subtle animation unflagged", () => {
+    for (const req of [
+      "I want a clean, simple site. Add big video backgrounds and animations everywhere.",
+      "Clean, simple site. We want big video backgrounds and animations everywhere.",
+      "Clean and simple site. Include big video backgrounds and animations on every page.",
+    ]) {
+      const issues = detectDeterministicIssues("website", src(req), [], emptySubFields(), []);
+      const found = issues.find((i) => i.id.includes("minimal-vs-heavy-media"));
+      assert.ok(found, `Expected clean simple vs big video animations tension for: ${req}`);
+      assert.equal(found.type, "tension");
+      assert.equal(found.severity, "warning");
+    }
+
+    // Compatible cases must not be flagged
+    const compatible = [
+      "clean, simple site with a subtle fade animation",
+      "I want a clean, simple site with a subtle fade animation.",
+      "Clean, simple site with no heavy animations.",
+      "Clean and simple site with lightweight styling.",
+    ];
+    for (const req of compatible) {
+      const issues = detectDeterministicIssues("website", src(req), [], emptySubFields(), []);
+      const found = issues.find((i) => i.id.includes("minimal-vs-heavy-media"));
+      assert.equal(found, undefined, `Compatible case must not be flagged: ${req}`);
+    }
+  });
+
+  it("renders the phone jump bar as one non-sticky horizontally scrollable row that switches mobile tab before scrolling", () => {
+    const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+    assert.ok(
+      appSrc.includes(
+        'className="flex flex-nowrap max-w-full min-w-0 overflow-x-auto sm:overflow-visible sm:flex-wrap sm:sticky sm:top-16 sm:z-20',
+      ),
+      "Jump bar should be single-row horizontally scrollable on phone and sticky-wrapped only from sm upwards",
+    );
+    assert.ok(
+      appSrc.includes('scroll-mt-44 sm:scroll-mt-28'),
+      "Jump sections should leave enough top margin on phones so sticky header does not cover headings",
+    );
+  });
+});
+
+describe("23. ClientReplyPanel applied reply cards & collapsible next-reply composer", () => {
+  it("shows applied replies with highlighted quotes titled '(applied)', collapses input/Insert sample/Update behind '+ Add another reply' with Cancel, and keeps Before vs After below", async () => {
+    const replySrc = fs.readFileSync(path.resolve("src/components/ClientReplyPanel.tsx"), "utf8");
+    const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+
+    assert.ok(replySrc.includes("Applied client replies"));
+    assert.ok(replySrc.includes("{titleBase} (applied)"));
+    assert.ok(replySrc.includes("buildQuoteSegments"));
+    assert.ok(replySrc.includes("+ Add another reply"));
+    assert.ok(replySrc.includes("Cancel"));
+    assert.ok(replySrc.includes("isComposerVisible = !hasAppliedReplies || showComposer"));
+    assert.ok(replySrc.includes("Insert sample reply"));
+    assert.ok(replySrc.includes("Update from reply"));
+    assert.ok(
+      replySrc.indexOf("Applied client replies") < replySrc.indexOf("+ Add another reply"),
+    );
+    assert.ok(
+      replySrc.indexOf("+ Add another reply") < replySrc.indexOf("Before vs After"),
+    );
+
+    assert.ok(appSrc.includes("points={agentState.points}"));
+    assert.ok(appSrc.includes("onSelectPoint={handleSelectPoint}"));
+
+    const demo = await buildJudgeDemo();
+    assert.equal(demo.state.replies.length, 1);
+    assert.equal(demo.state.replies[0].label, "Client reply 1");
+    assert.ok(demo.state.replies[0].text.includes("₹45,000"));
+    const replyPoints = demo.state.points.filter((p) => p.sourceId === demo.state.replies[0].id);
+    assert.ok(replyPoints.some((p) => p.quote.includes("₹45,000") && p.quoteVerified && p.quoteSpan));
+  });
+});
+
+
 
 
 
